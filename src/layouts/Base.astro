@@ -29,6 +29,13 @@ export interface Props {
   ogImageAlt?: string;
   /** Funnel/landing pages set this so they don't compete with the catalog in search. */
   noindex?: boolean;
+  /**
+   * The page's address is a secret (a private offer link, /offer/<token>):
+   * no canonical, no og:url — the address is written nowhere in the page —
+   * and a referrer policy that sends other sites the origin only. Pass
+   * `noindex` with it, and no `schema`.
+   */
+  privateAddress?: boolean;
   /** JSON-LD objects (lib/schema.ts builders) rendered as ld+json scripts. */
   schema?: Record<string, unknown>[];
   /** Load the Hind Siliguri Bengali webfont (opt-in; used by Bengali funnels). */
@@ -64,7 +71,7 @@ export interface Props {
   tracking?: boolean;
 }
 
-const { title, description, ogImage, noindex, schema = [], bengaliFont = false, tracking = true } = Astro.props;
+const { title, description, ogImage, noindex, schema = [], bengaliFont = false, tracking = true, privateAddress = false } = Astro.props;
 
 // Tenant metadata: prefer the page's already-fetched copy (`gate` wins over
 // `meta`); fetch only when the page passed neither (e.g. 404.astro). The
@@ -177,7 +184,7 @@ if (mirror) {
 const requestPath = Astro.url.pathname === FUNNELS_ONLY_ROOT_ROUTE ? '/' : Astro.url.pathname;
 const canonicalPath = requestPath === '/' ? '/' : requestPath.replace(/\/+$/, '');
 const canonical =
-  canonicalBase && !hideFromSearch && !meta?.seo?.discourage && !mirror
+  canonicalBase && !hideFromSearch && !meta?.seo?.discourage && !mirror && !privateAddress
     ? canonicalBase + canonicalPath
     : null;
 
@@ -186,7 +193,7 @@ const canonical =
 // and a mirror host do not drop it the way they drop the canonical). Only the
 // pathname comes from Astro.url: prerendered pages render with a localhost
 // origin at build time.
-const ogUrl = canonicalBase ? canonicalBase + canonicalPath : null;
+const ogUrl = canonicalBase && !privateAddress ? canonicalBase + canonicalPath : null;
 
 // Runtime mirror check for PRERENDERED pages: the static HTML is byte-equal
 // on every host, so the noindex decision must happen in the browser (Google
@@ -219,6 +226,7 @@ const ldJson = schema.map((s) => JSON.stringify(s).replace(/</g, '\\u003c'));
         domain. */}
     {(hideFromSearch || meta?.seo?.discourage || mirror) && <meta name="robots" content="noindex,nofollow" />}
     {canonical && <link rel="canonical" href={canonical} />}
+    {privateAddress && <meta name="referrer" content="strict-origin-when-cross-origin" />}
     {mirrorRuntimeCheck && <script is:inline set:html={mirrorRuntimeCheck} />}
 
     {/* Search-engine ownership verification (Google Search Console / Bing).

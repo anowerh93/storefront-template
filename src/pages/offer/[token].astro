@@ -1,0 +1,58 @@
+---
+/**
+ * A private offer link: /offer/<token> (src/lib/offer.ts, views/offer.tsx).
+ *
+ * SSR per request (prerender:false) and never edge-cached (getOffer passes
+ * cache:false; the API answers no-store): the shop can turn a link off or it
+ * can run out at any minute. Always noindex, and the token is never written
+ * into a canonical, og:url or JSON-LD (Base `privateAddress`).
+ *
+ * A token that is not the API's shape is not asked about. An unknown token
+ * (404), a link that has ended (410) or any other failure renders "This offer
+ * has ended" — never the ordinary product page. A closed shop renders Base's
+ * ShopClosed, as everywhere.
+ *
+ * A landing-pages-only build never reaches here: its middleware 404s every
+ * route but the funnel and the order page, and the API does not serve offers
+ * to such a store.
+ */
+export const prerender = false;
+
+import Base from '../../layouts/Base.astro';
+import { ApiError, getOffer, getStorefrontGated, type StorefrontGate } from '../../lib/api';
+import { isOfferToken, type OfferData } from '../../lib/offer';
+import { visitorCountry } from '../../lib/geo';
+import { OfferPage } from '../../views/offer';
+
+const raw = Astro.params.token;
+const token = isOfferToken(raw) ? raw : '';
+const country = visitorCountry(Astro.request);
+let ended = false;
+
+const [offer, gate]: [OfferData | null, StorefrontGate] = await Promise.all([
+  token
+    ? getOffer(token).catch((err) => {
+        if (err instanceof ApiError && err.status === 410) ended = true;
+        // Never the token in a log line: the status and the code only.
+        if (!(err instanceof ApiError) || (err.status !== 404 && err.status !== 410)) {
+          console.warn('[offer] lookup failed', err instanceof ApiError ? err.status : 'error');
+        }
+        return null;
+      })
+    : Promise.resolve(null),
+  getStorefrontGated(),
+]);
+
+// A real status for a link that cannot be ordered: 404 for an unknown one,
+// 410 for one that ended (the ShopClosed render keeps Base's own status).
+if (!offer && !gate.closed) {
+  Astro.response.status = ended ? 410 : 404;
+}
+// Per visitor, never stored by a cache in between.
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+---
+
+<Base title={offer?.product?.name ?? 'অফারটি শেষ হয়েছে'} noindex={true} privateAddress={true} gate={gate}>
+  <OfferPage client:load offer={offer} token={token} meta={gate.meta} visitorCountry={country} />
+</Base>

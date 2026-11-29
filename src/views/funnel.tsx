@@ -66,6 +66,7 @@ import {
 } from '../components/order/checkout-extras';
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
+import { offerRefusalText, withoutOfferToken } from '../lib/offer';
 
 /**
  * Ad funnel landing page (/{slug}). Renders the tenant's block config in
@@ -993,7 +994,14 @@ function RelatedProducts({ heading, products, btn }: { heading: string; products
 }
 
 /* ── Order form — reuses the checkout schema, payment picker + submitOrder ── */
-function OrderForm({ config, product, meta, btn, visitorCountry }: { config: FunnelBlockConfig['order_form']; product: FunnelProduct; meta: StorefrontMeta; btn: BtnTheme; visitorCountry: string | null }) {
+/**
+ * The funnel's order form. Also the private offer page's (views/offer.tsx):
+ * with `offerToken` the order carries the link's token and the API prices it
+ * from the link (never from these figures), the abandoned-cart beacon stays
+ * off (the call list would place it at the ordinary price, and its page
+ * address would keep the token), and the token never rides in funnel_url.
+ */
+export function OrderForm({ config, product, meta, btn, visitorCountry, offerToken }: { config: FunnelBlockConfig['order_form']; product: FunnelProduct; meta: StorefrontMeta; btn: BtnTheme; visitorCountry: string | null; offerToken?: string }) {
   const [qty, setQty] = useState(1);
   // Open on the merchant's pre-selected "default pack" (e.g. 3KG) when one is
   // flagged; otherwise fall back to the first variant (old products, none set).
@@ -1175,6 +1183,7 @@ function OrderForm({ config, product, meta, btn, visitorCountry }: { config: Fun
   // A valid phone starts the beacon; pack / size / qty changes re-send it;
   // page-leave flushes it. Funnels are single-product → a 1-line cart.
   const abandoned = useAbandonedCapture(() => {
+    if (offerToken) return null;
     const v = form.getValues();
     const phone = (v.customer_phone ?? '').trim();
     if (!BD_PHONE_RE.test(phone)) return null;
@@ -1242,7 +1251,8 @@ function OrderForm({ config, product, meta, btn, visitorCountry }: { config: Fun
       utm_source:     sp?.get('utm_source') || undefined,
       utm_medium:     sp?.get('utm_medium') || undefined,
       utm_campaign:   sp?.get('utm_campaign') || undefined,
-      funnel_url:     typeof window !== 'undefined' ? window.location.href : undefined,
+      funnel_url:     typeof window !== 'undefined' ? withoutOfferToken(window.location.href, offerToken) : undefined,
+      ...(offerToken ? { offer_token: offerToken } : {}),
       // Abandoned Cart Recovery: read BEFORE markOrdered() rotates the key.
       cart_key:       getCartKey(),
       // ALWAYS explicit — an omitted method means "COD" to the server, which
@@ -1461,7 +1471,10 @@ function OrderForm({ config, product, meta, btn, visitorCountry }: { config: Fun
         setSubmitting(false);
         return;
       }
-      setError(e instanceof Error ? e.message : 'Something went wrong. Please try again.');
+      // On the offer page the API's offer refusals are shown in Bangla, by
+      // code (the API's own messages stay English).
+      const offerRefusal = offerToken && e instanceof ApiError ? offerRefusalText(e.code) : null;
+      setError(offerRefusal ?? (e instanceof Error ? e.message : 'Something went wrong. Please try again.'));
       inflight.current = false;
       setSubmitting(false);
     }
