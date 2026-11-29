@@ -53,6 +53,6 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
 Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow');
 ---
 
-<Base title={offer?.product?.name ?? 'Offer'} noindex={true} privateAddress={true} gate={gate}>
+<Base title={offer?.product?.name ?? 'অফারটি শেষ হয়েছে'} noindex={true} privateAddress={true} gate={gate}>
   <OfferPage client:load offer={offer} token={token} meta={gate.meta} visitorCountry={country} />
 </Base>

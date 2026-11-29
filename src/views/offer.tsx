@@ -15,18 +15,24 @@ import type { StorefrontMeta } from '../lib/types';
 import { formatBDT, discountPct } from '../lib/format';
 import { pixel } from '../lib/pixel';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
-import { offerAsFunnelProduct, offerEndsLabel, type OfferData } from '../lib/offer';
+import { bnDigits, offerAsFunnelProduct, offerEndsLabel, type OfferData } from '../lib/offer';
 import { OrderForm } from './funnel';
 
+/**
+ * Every fixed line of the offer page, in Bangla (the owner's call). What the
+ * shop typed — the product's name and description — is shown as written.
+ */
 export const OFFER_COPY = {
-  badge: 'Special offer',
-  ends: 'Offer ends',
-  listedOnly: 'This offer is only for the customers it was sent to. Use the phone number that received it.',
-  heading: 'Order now at the offer price',
-  button: 'Confirm Order',
-  endedTitle: 'This offer has ended',
-  endedBody: 'This offer is no longer available.',
-  endedHome: 'Visit the shop',
+  badge: 'বিশেষ অফার',
+  pctOff: '% ছাড়',
+  from: 'থেকে',
+  ends: 'অফার শেষ হবে',
+  listedOnly: 'এই অফারটি শুধু যাঁদের পাঠানো হয়েছে তাঁদের জন্য। যে মোবাইল নম্বরে অফারটি পেয়েছেন, সেই নম্বর দিয়ে অর্ডার করুন।',
+  heading: 'অফার মূল্যে এখনই অর্ডার করুন',
+  button: 'অর্ডার কনফার্ম করুন',
+  endedTitle: 'অফারটি শেষ হয়েছে',
+  endedBody: 'এই অফারটি এখন আর পাওয়া যাচ্ছে না।',
+  endedHome: 'শপে যান',
 } as const;
 
 export function OfferPage({
@@ -72,13 +78,13 @@ export function OfferPage({
         <div className="min-w-0">
           <span className="inline-block rounded-full bg-rose-100 px-3 py-1 text-xs font-semibold text-rose-700">
             {OFFER_COPY.badge}
-            {pct ? ` · ${pct}% off` : ''}
+            {pct ? ` · ${bnDigits(pct)}${OFFER_COPY.pctOff}` : ''}
           </span>
           <h1 className="mt-3 text-2xl font-bold text-slate-900 sm:text-3xl">{product.name}</h1>
           <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="text-3xl font-extrabold text-brand-600" data-offer-price>
-              {fromPrice ? 'From ' : ''}
               {formatBDT(product.price, { currency })}
+              {fromPrice ? ` ${OFFER_COPY.from}` : ''}
             </span>
             {regular && (
               <s className="text-lg text-slate-400" data-regular-price>

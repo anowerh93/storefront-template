@@ -131,8 +131,45 @@ export function offerEndsLabel(endsAt: string | null): string | null {
   const d = new Date(endsAt);
   if (Number.isNaN(d.getTime())) return null;
   try {
-    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' });
+    // The day in Dhaka, read as plain numbers (every ICU build has those),
+    // then written out in Bangla here: never trust a runtime's 'bn' locale
+    // data to be there (a missing one falls back to English in silence).
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'Asia/Dhaka',
+    }).formatToParts(d);
+    const part = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+    const day = part('day');
+    const month = part('month');
+    const year = part('year');
+    if (!day || !month || !year || month > 12) return null;
+    return `${bnDigits(day)} ${BN_MONTHS[month - 1]} ${bnDigits(year)}`;
   } catch {
     return null;
   }
+}
+
+const BN_MONTHS = [
+  'জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন',
+  'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর',
+] as const;
+
+/** 2026 → ২০২৬ */
+export function bnDigits(n: number | string): string {
+  return String(n).replace(/[0-9]/g, (c) => '০১২৩৪৫৬৭৮৯'[Number(c)]);
+}
+
+/**
+ * The order API's offer refusals, in Bangla, by code. The API's own messages
+ * are English and stay as they are; the offer page shows these instead. Any
+ * other code is not an offer refusal (null: the form's usual handling).
+ */
+export const OFFER_REFUSALS: Record<string, string> = {
+  offer_ended: 'দুঃখিত, এই অফারটি শেষ হয়ে গেছে।',
+  offer_phone_not_allowed:
+    'এই অফারটি শুধু যাঁদের পাঠানো হয়েছে তাঁদের জন্য। যে মোবাইল নম্বরে অফারটি পেয়েছেন, সেই নম্বরটি দিন।',
+  offer_cart_mixed: 'এই অফারে শুধু এই পণ্যটিই অর্ডার করা যায়। অন্য পণ্য আলাদা করে অর্ডার করুন।',
+};
+
+export function offerRefusalText(code: string | undefined): string | null {
+  return code && Object.prototype.hasOwnProperty.call(OFFER_REFUSALS, code) ? OFFER_REFUSALS[code] : null;
 }

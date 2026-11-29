@@ -66,7 +66,7 @@ import {
 } from '../components/order/checkout-extras';
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
-import { withoutOfferToken } from '../lib/offer';
+import { offerRefusalText, withoutOfferToken } from '../lib/offer';
 
 /**
  * Ad funnel landing page (/{slug}). Renders the tenant's block config in
@@ -1471,7 +1471,10 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
         setSubmitting(false);
         return;
       }
-      setError(e instanceof Error ? e.message : 'Something went wrong. Please try again.');
+      // On the offer page the API's offer refusals are shown in Bangla, by
+      // code (the API's own messages stay English).
+      const offerRefusal = offerToken && e instanceof ApiError ? offerRefusalText(e.code) : null;
+      setError(offerRefusal ?? (e instanceof Error ? e.message : 'Something went wrong. Please try again.'));
       inflight.current = false;
       setSubmitting(false);
     }
