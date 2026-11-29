@@ -796,6 +796,10 @@ export type CreateOrderInput = {
   // the response carries `payment.redirect_url` to the gateway's hosted
   // checkout and `payment.amount` (what it will charge).
   payment_method?: PaymentMethod;
+  /** A private offer link's token (views/offer.tsx): the API prices the order
+   *  from the link, and refuses it (422 offer_ended / offer_phone_not_allowed /
+   *  offer_cart_mixed) rather than ever placing it at the ordinary price. */
+  offer_token?: string;
 };
 
 /** 'online' = full amount at the gateway; 'online_advance' = an advance at
