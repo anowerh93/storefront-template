@@ -760,8 +760,9 @@ export async function submitContact(input: CreateContactInput): Promise<{ ok: bo
 
 /**
  * Submit a shopper's review of a product. Multipart, because the reviewer may
- * attach their own profile photo (`avatar`); the caller builds the FormData
- * (`author_name`, `customer_phone`, `rating`, `body`, optional `avatar`, the
+ * attach their own profile image (`avatar`) and up to 4 customer photos of the
+ * product (`images[]`); the caller builds the FormData (`author_name`,
+ * `customer_phone`, `rating`, `body`, optional `avatar` and `images[]`, the
  * `company` honeypot, `turnstile_token`). The Turnstile token also rides the
  * `cf-turnstile-response` header, like every other public form here. No
  * Content-Type header: the browser writes the multipart boundary itself.

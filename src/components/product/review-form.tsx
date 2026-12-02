@@ -7,6 +7,21 @@ import { Button } from '../ui/button';
 import { TurnstileWidget } from '../auth/turnstile';
 import { ApiError, submitReview } from '../../lib/api';
 import { BD_PHONE_RE } from '../../lib/abandoned';
+import {
+  PHOTO_ACCEPT,
+  PHOTO_MSG,
+  PHOTOS_MAX,
+  REVIEW_FIELD_ORDER,
+  appendPhotos,
+  pickPhotos,
+  photoProblem,
+  preparePhoto,
+  problemMessage,
+  reviewFieldErrors,
+  type ReviewField,
+  type ReviewFieldErrors,
+} from '../../lib/review-photos';
+import { resizeToJpeg } from '../../lib/resize-image';
 
 /**
  * "Write a review" form on the product page (POST …/products/{slug}/reviews).
@@ -15,12 +30,14 @@ import { BD_PHONE_RE } from '../../lib/abandoned';
  * thank-you and never adds the review to the list. The phone is never shown:
  * the API uses it to give the review a "Verified purchase" badge when that
  * number has a delivered order of this product, and to refuse a second review
- * of the same product from it (409). The only file a shopper may attach is
- * their OWN profile photo.
+ * of the same product from it (409). Two optional uploads: the shopper's own
+ * profile image (`avatar`) and up to 4 customer photos of the product they
+ * received (`images[]`, resized in the browser to a ~1600 px JPEG first).
  *
  * The client checks what the API checks (name ≤ 60, a BD mobile, 1–5 stars,
- * 10–1000 characters, a JPG / PNG / WebP photo ≤ 4 MB) so a refusal is rare;
- * when one comes anyway its field errors land under the fields. Same honeypot
+ * 10–1000 characters, JPG / PNG / WebP files ≤ 4 MB, at most 4 customer
+ * photos) so a refusal is rare; when one comes anyway its field errors land
+ * under the fields (`images.N` under the customer photos). Same honeypot
  * + Turnstile discipline as the contact form: the honeypot is read from the
  * live DOM via a ref, and the single-use Turnstile token is reset after every
  * failed submit.
@@ -29,14 +46,12 @@ import { BD_PHONE_RE } from '../../lib/abandoned';
 const NAME_MAX = 60;
 const BODY_MIN = 10;
 const BODY_MAX = 1000;
-/** Laravel's `max:4096` (kilobytes). */
-const AVATAR_MAX_BYTES = 4 * 1024 * 1024;
-const AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-const AVATAR_EXT = /\.(jpe?g|png|webp)$/i;
 const RATING_WORDS = ['Poor', 'Fair', 'Good', 'Very good', 'Excellent'];
 
-type Field = 'author_name' | 'customer_phone' | 'rating' | 'body' | 'avatar';
-type FieldErrors = Partial<Record<Field, string>>;
+type Field = ReviewField;
+type FieldErrors = ReviewFieldErrors;
+/** A chosen customer photo: the (resized) file and its thumbnail's object URL. */
+type Photo = { id: number; file: File; url: string };
 
 /** The element each field's error focuses (the rating focuses its first star). */
 const FIELD_IDS: Record<Field, string> = {
@@ -45,11 +60,12 @@ const FIELD_IDS: Record<Field, string> = {
   rating: 'rv-rating-1',
   body: 'rv-body',
   avatar: 'rv-avatar-btn',
+  images: 'rv-images-btn',
 };
-const FIELD_ORDER: Field[] = ['author_name', 'customer_phone', 'rating', 'body', 'avatar'];
+const FIELD_ORDER: Field[] = REVIEW_FIELD_ORDER;
 
 const MSG = {
-  check: 'Please check the highlighted fields.',
+  check: PHOTO_MSG.check,
   name: 'Please enter your name.',
   nameLong: `Your name can be at most ${NAME_MAX} characters.`,
   phone: 'Please enter your phone number.',
@@ -57,8 +73,8 @@ const MSG = {
   rating: 'Please choose a star rating.',
   bodyShort: `Please write at least ${BODY_MIN} characters.`,
   bodyLong: `Your review can be at most ${BODY_MAX} characters.`,
-  photoType: 'Please choose a JPG, PNG or WebP photo.',
-  photoSize: 'The photo must be 4 MB or smaller.',
+  photoType: PHOTO_MSG.photoType,
+  photoSize: PHOTO_MSG.photoSize,
   already: 'You have already reviewed this product with this phone number.',
   disabled: 'This shop is not taking reviews right now.',
   gone: 'This product is no longer available, so the review could not be sent.',
@@ -82,13 +98,8 @@ function normalizePhone(raw: string): string {
     .replace(/[\s\-().]/g, '');
 }
 
-function acceptablePhoto(f: File): boolean {
-  // Some Android pickers report no type at all: judge those by the name.
-  return f.type ? AVATAR_TYPES.includes(f.type) : AVATAR_EXT.test(f.name);
-}
-
 /** The API's refusal, in words a shopper can act on. */
-function describeFailure(err: unknown): { form: string; fields: FieldErrors } {
+function describeFailure(err: unknown, sent: { avatar: boolean; images: number }): { form: string; fields: FieldErrors } {
   if (!(err instanceof ApiError)) return { form: MSG.network, fields: {} };
   const code = err.code;
 
@@ -101,23 +112,13 @@ function describeFailure(err: unknown): { form: string; fields: FieldErrors } {
   if (code === 'turnstile_unavailable' || err.status === 503) return { form: MSG.captchaDown, fields: {} };
   if (code === 'reviews_pending_full') return { form: MSG.pendingFull, fields: {} };
   if (err.status === 429) return { form: MSG.tooMany, fields: {} };
-  // A proxy in front of the API refuses an oversized upload before Laravel sees it.
-  if (err.status === 413) return { form: MSG.check, fields: { avatar: MSG.photoSize } };
 
-  if (err.status === 422 && err.fields) {
-    const fields: FieldErrors = {};
-    let other: string | null = null;
-    for (const [key, list] of Object.entries(err.fields)) {
-      const first = Array.isArray(list) ? list[0] : undefined;
-      if (!first) continue;
-      if ((FIELD_ORDER as string[]).includes(key)) fields[key as Field] = String(first);
-      else if (key === 'turnstile_token') other = MSG.captcha;
-      else other ??= String(first);
-    }
-    if (Object.keys(fields).length > 0) return { form: MSG.check, fields };
-    return { form: other ?? MSG.generic, fields: {} };
-  }
-  return { form: MSG.generic, fields: {} };
+  // 413 (a proxy refusing an oversized upload before Laravel sees it) → the
+  // photo-size message; 422 → each field's own error (`images.N` → images).
+  const mapped = reviewFieldErrors(err, sent);
+  if (!mapped) return { form: MSG.generic, fields: {} };
+  if (Object.keys(mapped.fields).length > 0) return { form: MSG.check, fields: mapped.fields };
+  return { form: mapped.captcha ? MSG.captcha : mapped.other ?? MSG.generic, fields: {} };
 }
 
 export function ReviewForm({
@@ -136,6 +137,8 @@ export function ReviewForm({
   const [body, setBody] = useState('');
   const [avatar, setAvatar] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [preparing, setPreparing] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -146,6 +149,9 @@ export function ReviewForm({
   const resetTurnstile = useRef<(() => void) | null>(null);
   const honeypot = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const photosInput = useRef<HTMLInputElement>(null);
+  const photoSeq = useRef(0);
+  const photoUrls = useRef<Set<string>>(new Set());
 
   // The photo preview is an object URL: revoked when the photo changes or the
   // form goes away.
@@ -158,6 +164,16 @@ export function ReviewForm({
     setPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [avatar]);
+
+  // Customer-photo thumbnails are object URLs too: each is revoked when its
+  // photo is removed, and any left when the form goes away.
+  useEffect(() => {
+    const urls = photoUrls.current;
+    return () => {
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      urls.clear();
+    };
+  }, []);
 
   const bodyCount = chars(body.trim());
   const shownRating = hover || rating;
@@ -191,8 +207,14 @@ export function ReviewForm({
     if (bodyCount < BODY_MIN) found.body = MSG.bodyShort;
     else if (bodyCount > BODY_MAX) found.body = MSG.bodyLong;
 
-    if (avatar && !acceptablePhoto(avatar)) found.avatar = MSG.photoType;
-    else if (avatar && avatar.size > AVATAR_MAX_BYTES) found.avatar = MSG.photoSize;
+    const avatarProblem = avatar ? photoProblem(avatar) : null;
+    if (avatarProblem) found.avatar = problemMessage(avatarProblem);
+
+    if (photos.length > PHOTOS_MAX) found.images = PHOTO_MSG.photosMax;
+    else {
+      const bad = photos.map((p) => photoProblem(p.file)).find(Boolean);
+      if (bad) found.images = problemMessage(bad);
+    }
     return found;
   }
 
@@ -201,21 +223,62 @@ export function ReviewForm({
     // Cleared so picking the same file again (after Remove) fires change again.
     e.target.value = '';
     if (!file) return;
-    if (!acceptablePhoto(file)) {
-      setErrors((x) => ({ ...x, avatar: MSG.photoType }));
-      return;
-    }
-    if (file.size > AVATAR_MAX_BYTES) {
-      setErrors((x) => ({ ...x, avatar: MSG.photoSize }));
+    const problem = photoProblem(file);
+    if (problem) {
+      setErrors((x) => ({ ...x, avatar: problemMessage(problem) }));
       return;
     }
     clearError('avatar');
     setAvatar(file);
   }
 
+  async function onPickPhotos(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(e.target.files ?? []);
+    // Cleared so picking the same file again (after ×) fires change again.
+    e.target.value = '';
+    if (picked.length === 0 || preparing) return;
+
+    const { accepted, error } = pickPhotos(photos.length, picked);
+    let fieldError = error;
+    const ready: Photo[] = [];
+    if (accepted.length > 0) {
+      setPreparing(true);
+      try {
+        const results = await Promise.all(accepted.map((f) => preparePhoto(f, resizeToJpeg)));
+        for (const r of results) {
+          if ('error' in r) {
+            fieldError ??= r.error;
+            continue;
+          }
+          const url = URL.createObjectURL(r.file);
+          photoUrls.current.add(url);
+          ready.push({ id: ++photoSeq.current, file: r.file, url });
+        }
+      } finally {
+        setPreparing(false);
+      }
+    }
+
+    if (ready.length > 0) setPhotos((have) => [...have, ...ready].slice(0, PHOTOS_MAX));
+    if (fieldError) setErrors((x) => ({ ...x, images: fieldError }));
+    else clearError('images');
+  }
+
+  function removePhoto(id: number) {
+    setPhotos((have) => {
+      const gone = have.find((p) => p.id === id);
+      if (gone) {
+        URL.revokeObjectURL(gone.url);
+        photoUrls.current.delete(gone.url);
+      }
+      return have.filter((p) => p.id !== id);
+    });
+    clearError('images');
+  }
+
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (inflight.current) return;
+    if (inflight.current || preparing) return;
 
     const found = validate();
     setErrors(found);
@@ -236,6 +299,8 @@ export function ReviewForm({
     fd.append('rating', String(rating));
     fd.append('body', body.trim());
     if (avatar) fd.append('avatar', avatar, avatar.name);
+    appendPhotos(fd, photos.map((p) => p.file));
+    const sent = { avatar: avatar !== null, images: Math.min(photos.length, PHOTOS_MAX) };
     const trap = honeypot.current?.value;
     if (trap) fd.append('company', trap);
     if (turnstileToken.current) fd.append('turnstile_token', turnstileToken.current);
@@ -244,7 +309,7 @@ export function ReviewForm({
       await submitReview(productSlug, fd);
       setDone(true);
     } catch (err) {
-      const failure = describeFailure(err);
+      const failure = describeFailure(err, sent);
       setErrors(failure.fields);
       setFormError(failure.form);
       focusFirst(failure.fields);
@@ -385,15 +450,15 @@ export function ReviewForm({
 
       <div>
         <p className="text-sm font-medium text-slate-700">
-          Your photo <span className="font-normal text-slate-400">(optional)</span>
+          Profile image <span className="font-normal text-slate-400">(optional)</span>
         </p>
         <p id="rv-avatar-hint" className="mt-1 text-xs text-slate-500">
-          Your own profile photo, shown next to your review. JPG, PNG or WebP, up to 4 MB.
+          Your own photo, shown next to your review.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-white text-slate-400 ring-1 ring-slate-200">
             {preview ? (
-              <img src={preview} alt="Your photo" className="absolute inset-0 h-full w-full object-cover" />
+              <img src={preview} alt="Profile image" className="absolute inset-0 h-full w-full object-cover" />
             ) : (
               <ImagePlus className="h-6 w-6" aria-hidden="true" />
             )}
@@ -401,7 +466,7 @@ export function ReviewForm({
           <input
             ref={fileInput}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept={PHOTO_ACCEPT}
             onChange={onPickPhoto}
             tabIndex={-1}
             aria-hidden="true"
@@ -414,7 +479,7 @@ export function ReviewForm({
             aria-describedby={describedBy('avatar', 'rv-avatar-hint')}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
           >
-            {avatar ? 'Change photo' : 'Choose photo'}
+            {avatar ? 'Change image' : 'Choose image'}
           </button>
           {avatar && (
             <button
@@ -429,6 +494,57 @@ export function ReviewForm({
         {errors.avatar && <p id="rv-avatar-btn-error" className="mt-1 text-xs text-rose-600">{errors.avatar}</p>}
       </div>
 
+      <div>
+        <p className="text-sm font-medium text-slate-700">
+          Customer photos <span className="font-normal text-slate-400">(optional)</span>
+        </p>
+        <p id="rv-images-hint" className="mt-1 text-xs text-slate-500">
+          Photos of the product you received. Up to {PHOTOS_MAX} (JPG, PNG or WebP).
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {photos.map((p, i) => (
+            <div key={p.id} className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-white ring-1 ring-slate-200">
+              <img src={p.url} alt={`Customer photo ${i + 1}`} className="absolute inset-0 h-full w-full object-cover" />
+              <button
+                type="button"
+                onClick={() => removePhoto(p.id)}
+                aria-label={`Remove photo ${i + 1}`}
+                className="absolute right-0.5 top-0.5 flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/70 text-white transition hover:bg-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+          <input
+            ref={photosInput}
+            type="file"
+            multiple
+            accept={PHOTO_ACCEPT}
+            onChange={onPickPhotos}
+            tabIndex={-1}
+            aria-hidden="true"
+            className="hidden"
+          />
+          {photos.length < PHOTOS_MAX && (
+            <button
+              id="rv-images-btn"
+              type="button"
+              onClick={() => { if (!preparing) photosInput.current?.click(); }}
+              aria-disabled={preparing ? true : undefined}
+              aria-describedby={describedBy('images', 'rv-images-hint')}
+              className="flex h-16 w-16 shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-slate-300 bg-white text-slate-500 transition hover:border-slate-400 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 aria-disabled:cursor-wait aria-disabled:opacity-60"
+            >
+              {preparing ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" /> : <ImagePlus className="h-5 w-5" aria-hidden="true" />}
+              <span className="text-[11px] font-semibold">Add photos</span>
+            </button>
+          )}
+          <span id="rv-images-count" className="text-xs tabular-nums text-slate-400">
+            {photos.length}/{PHOTOS_MAX}
+          </span>
+        </div>
+        {errors.images && <p id="rv-images-btn-error" className="mt-1 text-xs text-rose-600">{errors.images}</p>}
+      </div>
+
       <TurnstileWidget siteKey={siteKey} onToken={(t) => { turnstileToken.current = t; }} resetRef={resetTurnstile} />
 
       {formError && (
@@ -437,7 +553,7 @@ export function ReviewForm({
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs text-slate-500">Your review will appear after the shop checks it.</p>
-        <Button type="submit" variant="brand" className="w-full sm:w-auto" disabled={submitting}>
+        <Button type="submit" variant="brand" className="w-full sm:w-auto" disabled={submitting || preparing}>
           {submitting ? (<><Loader2 className="h-4 w-4 animate-spin" /> Sending…</>) : 'Submit review'}
         </Button>
       </div>
