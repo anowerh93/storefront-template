@@ -9,7 +9,9 @@ import type { ProductDetail, ProductReview } from '../../lib/types';
  * API, not the length of the list it sent), the reviews themselves, and — when
  * the shop takes reviews (`reviews.write_enabled`) — a "Write a review" button
  * that opens the form above the list. A submitted review waits for the shop's
- * approval, so it is never added to this list.
+ * approval, so it is never added to this list. `buyersOnly` (the meta's
+ * `reviews_buyers_only`) is passed to the form, which then says up front that
+ * only customers who received the product can review it.
  */
 
 /** Reviews shown at first, and added per "Show more". */
@@ -129,7 +131,15 @@ function ReviewItem({ review }: { review: ProductReview }) {
   );
 }
 
-export function ProductReviews({ product, siteKey }: { product: ProductDetail; siteKey: string | null }) {
+export function ProductReviews({
+  product,
+  siteKey,
+  buyersOnly = false,
+}: {
+  product: ProductDetail;
+  siteKey: string | null;
+  buyersOnly?: boolean;
+}) {
   const items = product.reviews?.items ?? [];
   const count = Number(product.reviews?.count) || 0;
   const rawAverage = product.reviews?.average;
@@ -170,7 +180,7 @@ export function ProductReviews({ product, siteKey }: { product: ProductDetail; s
       </div>
 
       {canWrite && writing && (
-        <ReviewForm productSlug={product.slug} siteKey={siteKey} onCancel={() => setWriting(false)} />
+        <ReviewForm productSlug={product.slug} siteKey={siteKey} buyersOnly={buyersOnly} onCancel={() => setWriting(false)} />
       )}
 
       {items.length > 0 && (
