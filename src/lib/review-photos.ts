@@ -6,17 +6,101 @@
  *   - `avatar`   — the shopper's own profile image, shown next to the review;
  *   - `images[]` — up to 4 customer photos of the product they received.
  * Both follow the API's rules: JPG / PNG / WebP, 4 MB each (Laravel's
- * `max:4096`, in kilobytes).
+ * `max:4096`, in kilobytes). That 4 MB is only the hard limit: the browser
+ * re-encodes both as JPEG (photos from 1600 px, the profile image from
+ * 512 px), stepping the size / quality down until the file is at most
+ * UPLOAD_TARGET_BYTES, so it also fits under the lowest plan's per-file cap.
+ * The API may still skip a file it will not keep; the 201 says how many
+ * (`avatar_skipped`, `photos_skipped`), read by `readReviewReceipt`.
  */
 
+/** The hard per-file limit (the API's `max:4096`). */
 export const PHOTO_MAX_BYTES = 4 * 1024 * 1024;
+/** What each re-encoded upload aims for: under the lowest active plan cap (1 MiB). */
+export const UPLOAD_TARGET_BYTES = 900 * 1024;
 export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 export const PHOTO_ACCEPT = PHOTO_TYPES.join(',');
 /** How many customer photos one review may carry. */
 export const PHOTOS_MAX = 4;
-/** Customer photos are scaled so their long side is at most this, then saved as JPEG. */
-export const RESIZE_LONG_SIDE = 1600;
-export const RESIZE_QUALITY = 0.85;
+
+/** One re-encode attempt: the long side at most `longSide` px, at JPEG `quality`. */
+export type ResizeStep = { longSide: number; quality: number };
+/** Customer photos: tried in order until one is at most UPLOAD_TARGET_BYTES. */
+export const PHOTO_STEPS: ResizeStep[] = [
+  { longSide: 1600, quality: 0.85 },
+  { longSide: 1600, quality: 0.75 },
+  { longSide: 1280, quality: 0.75 },
+  { longSide: 1024, quality: 0.7 },
+];
+/** The profile image (shown small, next to the review). */
+export const AVATAR_STEPS: ResizeStep[] = [
+  { longSide: 512, quality: 0.85 },
+  { longSide: 512, quality: 0.7 },
+  { longSide: 384, quality: 0.7 },
+];
+/** The first step of PHOTO_STEPS (kept for callers). */
+export const RESIZE_LONG_SIDE = PHOTO_STEPS[0].longSide;
+export const RESIZE_QUALITY = PHOTO_STEPS[0].quality;
+
+/**
+ * Runs `encode` for each step in order and returns the first result of at
+ * most `target` bytes. When none fits, the smallest result any step gave;
+ * null only when every step failed (gave null or threw).
+ */
+export async function encodeUnder<T extends { size: number }>(
+  steps: ResizeStep[],
+  encode: (step: ResizeStep) => Promise<T | null>,
+  target = UPLOAD_TARGET_BYTES,
+): Promise<T | null> {
+  let smallest: T | null = null;
+  for (const step of steps) {
+    let out: T | null = null;
+    try {
+      out = await encode(step);
+    } catch {
+      out = null;
+    }
+    if (!out) continue;
+    if (out.size <= target) return out;
+    if (!smallest || out.size < smallest.size) smallest = out;
+  }
+  return smallest;
+}
+
+/** What the review's 201 says, read defensively (an older API sends neither count). */
+export type ReviewReceipt = { status: string; avatarSkipped: boolean; photosSkipped: number };
+
+/**
+ * Reads the 201's `data`: `{ status, avatar_skipped?, photos_skipped? }`.
+ * Missing or malformed counts read as false / 0, so nothing is reported.
+ */
+export function readReviewReceipt(json: unknown): ReviewReceipt {
+  const raw = json && typeof json === 'object' ? (json as { data?: unknown }).data : undefined;
+  const data: Record<string, unknown> = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const n = data.photos_skipped;
+  return {
+    status: typeof data.status === 'string' ? data.status : 'pending',
+    avatarSkipped: data.avatar_skipped === true,
+    photosSkipped: typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : 0,
+  };
+}
+
+/**
+ * The thank-you screen's note about uploads the shop did not keep, or null
+ * when nothing was skipped. The photo count never exceeds what was sent.
+ */
+export function skippedNote(
+  avatarSkipped: boolean,
+  photosSkipped: number,
+  sent: { avatar: boolean; images: number },
+): string | null {
+  const photos = Math.max(0, Math.min(Number.isInteger(photosSkipped) ? photosSkipped : 0, sent.images));
+  const photoWords = photos === 1 ? '1 photo' : `${photos} photos`;
+  if (avatarSkipped && photos > 0) return `Your profile image and ${photoWords} could not be added.`;
+  if (avatarSkipped) return 'Your profile image could not be added.';
+  if (photos > 0) return `${photoWords} could not be added.`;
+  return null;
+}
 
 const PHOTO_EXT = /\.(jpe?g|png|webp)$/i;
 
@@ -80,7 +164,8 @@ export function pickPhotos<T extends PhotoLike>(have: number, picked: T[], max =
 }
 
 /**
- * Shrinks one customer photo for upload. `resize` returns the JPEG (or
+ * Shrinks one upload — a customer photo or the profile image (the caller
+ * passes the matching steps to `resize`). `resize` returns the JPEG (or
  * throws / returns null when the browser cannot decode or encode it). When
  * resizing fails, the original goes up if it is within the 4 MB limit;
  * otherwise the result is the size error.

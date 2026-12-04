@@ -653,7 +653,7 @@ function ProductTabs({ product, meta }: { product: ProductDetail; meta: Storefro
         )}
 
         {active === 'reviews' && (
-          <ProductReviews product={product} siteKey={meta.turnstile?.site_key ?? null} />
+          <ProductReviews product={product} siteKey={meta.turnstile?.site_key ?? null} buyersOnly={meta.reviews_buyers_only === true} />
         )}
 
         {active === 'faq' && (

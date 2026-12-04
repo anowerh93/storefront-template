@@ -63,6 +63,7 @@ import type {
 import { homepageProductIds } from './home-data';
 import type { FreeDelivery, FreeDeliveryNow } from './free-delivery';
 import type { OfferData } from './offer';
+import { readReviewReceipt } from './review-photos';
 
 const API_BASE = (import.meta.env.PUBLIC_API_BASE ?? '').replace(/\/$/, '');
 export const STOREFRONT_SLUG = import.meta.env.PUBLIC_STOREFRONT_SLUG ?? '';
@@ -767,10 +768,14 @@ export async function submitContact(input: CreateContactInput): Promise<{ ok: bo
  * `cf-turnstile-response` header, like every other public form here. No
  * Content-Type header: the browser writes the multipart boundary itself.
  *
- * The review waits for the shop's approval: a 201 is `{ status: 'pending' }`,
- * never a published review. Every refusal is thrown as an ApiError carrying
+ * The review waits for the shop's approval: a 201's `data` is
+ * `{ status: 'pending', avatar_skipped?: bool, photos_skipped?: int }`, never
+ * a published review. The two counts say which uploads the shop did not keep
+ * (the honeypot's fake 201 carries them too); an older API sends neither,
+ * read as false / 0 (`readReviewReceipt`). Every refusal is thrown as an ApiError carrying
  * the status, the error code (`already_reviewed`, `reviews_disabled`,
- * `reviews_pending_full`, `turnstile_failed` … — a bare string or the
+ * `reviews_pending_full`, `turnstile_failed`, the 403 `buyers_only` when the
+ * shop takes reviews only from buyers of the product … — a bare string or the
  * `{ error: { code } }` envelope, both read) and Laravel's 422 field errors,
  * so the form can say exactly what to fix. A network failure is the fetch's
  * own TypeError.
@@ -778,7 +783,7 @@ export async function submitContact(input: CreateContactInput): Promise<{ ok: bo
 export async function submitReview(
   productSlug: string,
   formData: FormData,
-): Promise<{ ok: true; status: string }> {
+): Promise<{ ok: true; status: string; avatarSkipped: boolean; photosSkipped: number }> {
   const url = buildUrl(`/products/${encodeURIComponent(productSlug)}/reviews`);
   const token = formData.get('turnstile_token');
   const res = await fetch(url, {
@@ -809,7 +814,8 @@ export async function submitReview(
         : undefined;
     throw new ApiError(String(msg), res.status, code, undefined, fields);
   }
-  return { ok: true, status: typeof json?.data?.status === 'string' ? json.data.status : 'pending' };
+  const receipt = readReviewReceipt(json);
+  return { ok: true, status: receipt.status, avatarSkipped: receipt.avatarSkipped, photosSkipped: receipt.photosSkipped };
 }
 
 // ──────────────────────────────────────────────────────────────

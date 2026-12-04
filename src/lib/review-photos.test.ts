@@ -3,17 +3,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AVATAR_STEPS,
   IMAGES_FIELD,
   PHOTO_MAX_BYTES,
   PHOTO_MSG,
+  PHOTO_STEPS,
   PHOTOS_MAX,
+  RESIZE_LONG_SIDE,
+  RESIZE_QUALITY,
+  UPLOAD_TARGET_BYTES,
   appendPhotos,
+  encodeUnder,
   fieldForKey,
   jpegName,
   photoProblem,
   pickPhotos,
   preparePhoto,
+  readReviewReceipt,
   reviewFieldErrors,
+  skippedNote,
+  type ResizeStep,
 } from './review-photos.ts';
 
 const MB = 1024 * 1024;
@@ -205,4 +214,135 @@ test('413: the photo-size message under whichever upload was sent', () => {
 test('other statuses are not field errors', () => {
   assert.equal(reviewFieldErrors({ status: 500 }, { avatar: false, images: 0 }), null);
   assert.equal(reviewFieldErrors({ status: 422 }, { avatar: false, images: 0 }), null);
+});
+
+// ── re-encoding under the upload target ──
+
+test('the upload target sits under the lowest plan cap; the profile image starts at 512 px', () => {
+  assert.equal(UPLOAD_TARGET_BYTES, 921_600);
+  assert.ok(UPLOAD_TARGET_BYTES < 1024 * 1024);
+  assert.equal(AVATAR_STEPS[0].longSide, 512);
+  assert.equal(RESIZE_LONG_SIDE, PHOTO_STEPS[0].longSide);
+  assert.equal(RESIZE_QUALITY, PHOTO_STEPS[0].quality);
+  assert.ok(PHOTO_MAX_BYTES > UPLOAD_TARGET_BYTES);
+});
+
+/** A fake encoder: each step's output size comes from `sizes` (null = failed). */
+function fakeEncoder(sizes: (number | null | 'throw')[]) {
+  const calls: ResizeStep[] = [];
+  const encode = async (step: ResizeStep) => {
+    const n = sizes[calls.length];
+    calls.push(step);
+    if (n === 'throw') throw new Error('encode');
+    return n == null ? null : { size: n, step };
+  };
+  return { calls, encode };
+}
+
+test('encodeUnder: stops at the first step that fits', async () => {
+  const { calls, encode } = fakeEncoder([500_000, 400_000, 300_000, 200_000]);
+  const out = await encodeUnder(PHOTO_STEPS, encode);
+  assert.equal(calls.length, 1);
+  assert.equal(out?.size, 500_000);
+  assert.deepEqual(out?.step, PHOTO_STEPS[0]);
+});
+
+test('encodeUnder: steps down until one fits', async () => {
+  const { calls, encode } = fakeEncoder([2_000_000, 1_200_000, 900_000, 100]);
+  const out = await encodeUnder(PHOTO_STEPS, encode);
+  assert.equal(calls.length, 3);
+  assert.equal(out?.size, 900_000);
+  assert.deepEqual(calls, PHOTO_STEPS.slice(0, 3));
+});
+
+test('encodeUnder: when none fits, the smallest result (failed steps skipped)', async () => {
+  const { calls, encode } = fakeEncoder([3_000_000, null, 1_100_000, 'throw']);
+  const out = await encodeUnder(PHOTO_STEPS, encode);
+  assert.equal(calls.length, 4);
+  assert.equal(out?.size, 1_100_000);
+});
+
+test('encodeUnder: null only when every step fails', async () => {
+  const { calls, encode } = fakeEncoder([null, 'throw', null]);
+  assert.equal(await encodeUnder(AVATAR_STEPS, encode), null);
+  assert.equal(calls.length, 3);
+});
+
+test('encodeUnder: a custom target', async () => {
+  const { calls, encode } = fakeEncoder([300, 200, 100]);
+  const out = await encodeUnder(AVATAR_STEPS, encode, 150);
+  assert.equal(calls.length, 3);
+  assert.equal(out?.size, 100);
+});
+
+// ── the 201's skipped counts ──
+
+test('readReviewReceipt: reads both counts', () => {
+  assert.deepEqual(readReviewReceipt({ data: { status: 'pending', avatar_skipped: true, photos_skipped: 2 } }), {
+    status: 'pending',
+    avatarSkipped: true,
+    photosSkipped: 2,
+  });
+});
+
+test('readReviewReceipt: an older 2-key 201 reads as nothing skipped', () => {
+  assert.deepEqual(readReviewReceipt({ data: { status: 'pending', id: 7 } }), {
+    status: 'pending',
+    avatarSkipped: false,
+    photosSkipped: 0,
+  });
+});
+
+test('readReviewReceipt: the honeypot fake 201 has the same shape', () => {
+  assert.deepEqual(readReviewReceipt({ data: { status: 'pending', avatar_skipped: false, photos_skipped: 0 } }), {
+    status: 'pending',
+    avatarSkipped: false,
+    photosSkipped: 0,
+  });
+});
+
+test('readReviewReceipt: malformed values read as false / 0', () => {
+  for (const [avatar, photos] of [['yes', -1], [1, 1.5], ['true', '2'], [null, Number.NaN]] as const) {
+    const r = readReviewReceipt({ data: { status: 'pending', avatar_skipped: avatar, photos_skipped: photos } });
+    assert.equal(r.avatarSkipped, false, `avatar_skipped ${String(avatar)}`);
+    assert.equal(r.photosSkipped, 0, `photos_skipped ${String(photos)}`);
+  }
+});
+
+test('readReviewReceipt: no body, or no data, reads as pending with nothing skipped', () => {
+  const empty = { status: 'pending', avatarSkipped: false, photosSkipped: 0 };
+  assert.deepEqual(readReviewReceipt(null), empty);
+  assert.deepEqual(readReviewReceipt(undefined), empty);
+  assert.deepEqual(readReviewReceipt({}), empty);
+  assert.deepEqual(readReviewReceipt({ data: null }), empty);
+  assert.deepEqual(readReviewReceipt('oops'), empty);
+});
+
+// ── the thank-you note ──
+
+const SENT = { avatar: true, images: 4 };
+
+test('skippedNote: null when nothing was skipped', () => {
+  assert.equal(skippedNote(false, 0, SENT), null);
+});
+
+test('skippedNote: the profile image only', () => {
+  assert.equal(skippedNote(true, 0, SENT), 'Your profile image could not be added.');
+});
+
+test('skippedNote: 1 photo vs several', () => {
+  assert.equal(skippedNote(false, 1, SENT), '1 photo could not be added.');
+  assert.equal(skippedNote(false, 3, SENT), '3 photos could not be added.');
+});
+
+test('skippedNote: both', () => {
+  assert.equal(skippedNote(true, 1, SENT), 'Your profile image and 1 photo could not be added.');
+  assert.equal(skippedNote(true, 2, SENT), 'Your profile image and 2 photos could not be added.');
+});
+
+test('skippedNote: the photo count never exceeds what was sent', () => {
+  assert.equal(skippedNote(false, 9, { avatar: false, images: 2 }), '2 photos could not be added.');
+  assert.equal(skippedNote(false, 3, { avatar: false, images: 1 }), '1 photo could not be added.');
+  assert.equal(skippedNote(false, 3, { avatar: false, images: 0 }), null);
+  assert.equal(skippedNote(true, 5, { avatar: true, images: 0 }), 'Your profile image could not be added.');
 });

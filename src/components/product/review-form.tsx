@@ -8,6 +8,7 @@ import { TurnstileWidget } from '../auth/turnstile';
 import { ApiError, submitReview } from '../../lib/api';
 import { BD_PHONE_RE } from '../../lib/abandoned';
 import {
+  AVATAR_STEPS,
   PHOTO_ACCEPT,
   PHOTO_MSG,
   PHOTOS_MAX,
@@ -18,6 +19,7 @@ import {
   preparePhoto,
   problemMessage,
   reviewFieldErrors,
+  skippedNote,
   type ReviewField,
   type ReviewFieldErrors,
 } from '../../lib/review-photos';
@@ -32,7 +34,17 @@ import { resizeToJpeg } from '../../lib/resize-image';
  * number has a delivered order of this product, and to refuse a second review
  * of the same product from it (409). Two optional uploads: the shopper's own
  * profile image (`avatar`) and up to 4 customer photos of the product they
- * received (`images[]`, resized in the browser to a ~1600 px JPEG first).
+ * received (`images[]`). Both are re-encoded in the browser as JPEG (photos
+ * from 1600 px, the profile image from 512 px), each aimed at
+ * ≤ UPLOAD_TARGET_BYTES and stepping the size / quality down until it fits;
+ * re-encoding drops the camera's EXIF data (GPS included). Photos are
+ * prepared one at a time.
+ *
+ * When the shop takes reviews only from buyers (`buyersOnly`, from the meta's
+ * `reviews_buyers_only`), a note at the top says so up front; a 403
+ * `buyers_only` refusal shows MSG.buyersOnly and keeps everything typed and
+ * picked. A 201's skipped counts (`avatar_skipped`, `photos_skipped`) become
+ * a note on the thank-you screen.
  *
  * The client checks what the API checks (name ≤ 60, a BD mobile, 1–5 stars,
  * 10–1000 characters, JPG / PNG / WebP files ≤ 4 MB, at most 4 customer
@@ -76,6 +88,8 @@ const MSG = {
   photoType: PHOTO_MSG.photoType,
   photoSize: PHOTO_MSG.photoSize,
   already: 'You have already reviewed this product with this phone number.',
+  buyersOnly:
+    'This shop takes reviews only from customers who received this product. If you ordered with another number, please use that number.',
   disabled: 'This shop is not taking reviews right now.',
   gone: 'This product is no longer available, so the review could not be sent.',
   captcha: 'Please complete the security check and try again.',
@@ -104,6 +118,8 @@ function describeFailure(err: unknown, sent: { avatar: boolean; images: number }
   const code = err.code;
 
   if (code === 'already_reviewed' || err.status === 409) return { form: MSG.already, fields: {} };
+  // The server's own message is not shown: the shopper gets this shop's words.
+  if (code === 'buyers_only') return { form: MSG.buyersOnly, fields: {} };
   if (code === 'reviews_disabled' || err.status === 403) return { form: MSG.disabled, fields: {} };
   if (code === 'product_not_found' || code === 'storefront_not_found' || err.status === 404) {
     return { form: MSG.gone, fields: {} };
@@ -125,10 +141,13 @@ export function ReviewForm({
   productSlug,
   siteKey,
   onCancel,
+  buyersOnly = false,
 }: {
   productSlug: string;
   siteKey: string | null;
   onCancel?: () => void;
+  /** The shop takes reviews only from customers who received this product. */
+  buyersOnly?: boolean;
 }) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -139,10 +158,16 @@ export function ReviewForm({
   const [preview, setPreview] = useState<string | null>(null);
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [preparing, setPreparing] = useState(false);
+  // Separate from `preparing`: a photo pick is dropped while that is true.
+  const [avatarPreparing, setAvatarPreparing] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<null | {
+    avatarSkipped: boolean;
+    photosSkipped: number;
+    sent: { avatar: boolean; images: number };
+  }>(null);
 
   const inflight = useRef(false);
   const turnstileToken = useRef<string | null>(null);
@@ -151,6 +176,8 @@ export function ReviewForm({
   const fileInput = useRef<HTMLInputElement>(null);
   const photosInput = useRef<HTMLInputElement>(null);
   const photoSeq = useRef(0);
+  /** Bumped per profile-image pick / removal: a stale resize result is dropped. */
+  const avatarSeq = useRef(0);
   const photoUrls = useRef<Set<string>>(new Set());
 
   // The photo preview is an object URL: revoked when the photo changes or the
@@ -218,18 +245,31 @@ export function ReviewForm({
     return found;
   }
 
-  function onPickPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+  async function onPickPhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] ?? null;
     // Cleared so picking the same file again (after Remove) fires change again.
     e.target.value = '';
     if (!file) return;
-    const problem = photoProblem(file);
-    if (problem) {
-      setErrors((x) => ({ ...x, avatar: problemMessage(problem) }));
+    // Only a wrong type is refused up front: a big file may shrink under the
+    // limit when re-encoded (`preparePhoto` decides).
+    if (photoProblem(file) === 'type') {
+      setErrors((x) => ({ ...x, avatar: problemMessage('type') }));
       return;
     }
-    clearError('avatar');
-    setAvatar(file);
+    const seq = ++avatarSeq.current;
+    setAvatarPreparing(true);
+    try {
+      const r = await preparePhoto(file, (f) => resizeToJpeg(f, AVATAR_STEPS));
+      if (seq !== avatarSeq.current) return;
+      if ('error' in r) {
+        setErrors((x) => ({ ...x, avatar: r.error }));
+        return;
+      }
+      clearError('avatar');
+      setAvatar(r.file);
+    } finally {
+      if (seq === avatarSeq.current) setAvatarPreparing(false);
+    }
   }
 
   async function onPickPhotos(e: React.ChangeEvent<HTMLInputElement>) {
@@ -244,8 +284,10 @@ export function ReviewForm({
     if (accepted.length > 0) {
       setPreparing(true);
       try {
-        const results = await Promise.all(accepted.map((f) => preparePhoto(f, resizeToJpeg)));
-        for (const r of results) {
+        // One at a time: several full-size decodes at once can exhaust a
+        // phone's memory.
+        for (const f of accepted) {
+          const r = await preparePhoto(f, (x) => resizeToJpeg(x));
           if ('error' in r) {
             fieldError ??= r.error;
             continue;
@@ -278,7 +320,7 @@ export function ReviewForm({
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (inflight.current || preparing) return;
+    if (inflight.current || preparing || avatarPreparing) return;
 
     const found = validate();
     setErrors(found);
@@ -306,8 +348,8 @@ export function ReviewForm({
     if (turnstileToken.current) fd.append('turnstile_token', turnstileToken.current);
 
     try {
-      await submitReview(productSlug, fd);
-      setDone(true);
+      const r = await submitReview(productSlug, fd);
+      setDone({ avatarSkipped: r.avatarSkipped, photosSkipped: r.photosSkipped, sent });
     } catch (err) {
       const failure = describeFailure(err, sent);
       setErrors(failure.fields);
@@ -322,6 +364,7 @@ export function ReviewForm({
   }
 
   if (done) {
+    const note = skippedNote(done.avatarSkipped, done.photosSkipped, done.sent);
     return (
       <div role="status" className="rounded-xl bg-emerald-50 px-5 py-8 text-center ring-1 ring-emerald-100">
         <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
@@ -331,6 +374,7 @@ export function ReviewForm({
         </div>
         <p className="font-semibold text-slate-900">Thank you for your review!</p>
         <p className="mt-1 text-sm text-slate-600">The shop will publish it after checking it.</p>
+        {note && <p className="mt-2 text-xs text-slate-600">{note}</p>}
       </div>
     );
   }
@@ -355,6 +399,11 @@ export function ReviewForm({
           </button>
         )}
       </div>
+      {buyersOnly && (
+        <p id="rv-buyers-note" className="text-xs text-slate-600">
+          Only customers who received this product can review it. Please use the phone number you ordered with.
+        </p>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="min-w-0">
@@ -383,7 +432,7 @@ export function ReviewForm({
             onChange={(e) => { setPhone(e.target.value); clearError('customer_phone'); }}
             maxLength={32}
             aria-invalid={errors.customer_phone ? true : undefined}
-            aria-describedby={describedBy('customer_phone', 'rv-phone-hint')}
+            aria-describedby={describedBy('customer_phone', buyersOnly ? 'rv-phone-hint rv-buyers-note' : 'rv-phone-hint')}
             className="mt-1.5"
           />
           {errors.customer_phone && <p id="rv-phone-error" className="mt-1 text-xs text-rose-600">{errors.customer_phone}</p>}
@@ -475,17 +524,20 @@ export function ReviewForm({
           <button
             id="rv-avatar-btn"
             type="button"
-            onClick={() => fileInput.current?.click()}
+            onClick={() => { if (!avatarPreparing) fileInput.current?.click(); }}
+            aria-disabled={avatarPreparing ? true : undefined}
             aria-describedby={describedBy('avatar', 'rv-avatar-hint')}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 aria-disabled:cursor-wait aria-disabled:opacity-60"
           >
+            {avatarPreparing && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             {avatar ? 'Change image' : 'Choose image'}
           </button>
           {avatar && (
             <button
               type="button"
-              onClick={() => { setAvatar(null); clearError('avatar'); }}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-sm font-medium text-slate-500 transition hover:bg-slate-100 hover:text-rose-600"
+              onClick={() => { if (!avatarPreparing) { setAvatar(null); clearError('avatar'); } }}
+              aria-disabled={avatarPreparing ? true : undefined}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-sm font-medium text-slate-500 transition hover:bg-slate-100 hover:text-rose-600 aria-disabled:cursor-wait aria-disabled:opacity-60"
             >
               <X className="h-4 w-4" aria-hidden="true" /> Remove
             </button>
@@ -553,7 +605,7 @@ export function ReviewForm({
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs text-slate-500">Your review will appear after the shop checks it.</p>
-        <Button type="submit" variant="brand" className="w-full sm:w-auto" disabled={submitting || preparing}>
+        <Button type="submit" variant="brand" className="w-full sm:w-auto" disabled={submitting || preparing || avatarPreparing}>
           {submitting ? (<><Loader2 className="h-4 w-4 animate-spin" /> Sending…</>) : 'Submit review'}
         </Button>
       </div>

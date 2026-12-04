@@ -160,6 +160,9 @@ export type StorefrontMeta = {
   has_blog?: boolean;
   /** Enabled default info pages (Terms/Privacy/Refund/Careers) for the footer. */
   info_pages?: InfoPageLink[];
+  /** The shop takes reviews only from customers who received the product
+      (absent on older APIs = false). */
+  reviews_buyers_only?: boolean;
 };
 
 /** Footer link to a default info page. `path` is '/pages/{slug}'. */
