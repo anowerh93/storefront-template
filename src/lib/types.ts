@@ -35,9 +35,11 @@ export type StorefrontMeta = {
   /** Dedicated site icon; API falls back to the logo when unset. */
   favicon_url?: string | null;
   /**
-   * PNG favicon set made from that icon (192 first, then 512). The upload
-   * itself is WebP, which is not one of Google's favicon formats. Empty or
-   * absent (an older API, a shop with no set yet) = use favicon_url.
+   * PNG favicon set made from that icon (192 first, then 512, then 48 and
+   * 96 from Dec 2026). The upload itself is WebP, which is not one of
+   * Google's favicon formats. Empty or absent (an older API, a shop with no
+   * set yet) = use favicon_url. The 48 / 96 / 192 are served from the shop's
+   * own origin (src/lib/site-icon.ts), never linked at these addresses.
    */
   icons?: { src: string; sizes: string; type: string }[];
   /** 180 px Apple touch icon of that set; null while there is none. */
