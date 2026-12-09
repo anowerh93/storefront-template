@@ -395,8 +395,10 @@ export function getOffer(token: string) {
 }
 
 // `image` (product photo / category banner / blog cover) is optional so
-// older cached API payloads without the key stay type-honest.
-export type SitemapPage = { path: string; lastmod: string | null; image?: string | null };
+// older cached API payloads without the key stay type-honest. `images` (a
+// product page's gallery after the main photo, Dec 2026) each become an
+// image:image entry too; absent from an older API.
+export type SitemapPage = { path: string; lastmod: string | null; image?: string | null; images?: string[] | null };
 
 /**
  * Page inventory for sitemap.xml. Paths only — the SSR route prefixes its

@@ -2,22 +2,14 @@
 /**
  * Branded 404 — served for any unmatched path so visitors get a real
  * "not found" page instead of the homepage. (Astro static build emits
- * 404.html, which Cloudflare Pages serves on not-found.)
+ * 404.html, which Cloudflare Pages serves on not-found.) A path no page
+ * answers is first looked up in the shop's redirect table by the catch-all
+ * route (src/pages/[...path].astro), which renders this same body.
  */
 import Base from '../layouts/Base.astro';
-// A landing-pages-only build has no homepage to send them to.
-import { FUNNELS_ONLY } from '../lib/funnels-only';
+import NotFound from '../components/layout/not-found.astro';
 ---
 
 <Base title="Page not found" noindex={true}>
-  <main class="mx-auto max-w-md px-4 py-24 text-center">
-    <p class="text-5xl font-extrabold text-slate-300">404</p>
-    <h1 class="mt-3 text-xl font-bold text-slate-900">Page not found</h1>
-    <p class="mt-2 text-slate-600">This page doesn't exist or has been moved.</p>
-    {!FUNNELS_ONLY && (
-      <a href="/" class="mt-6 inline-block rounded-xl bg-brand-600 px-6 py-3 font-semibold text-white transition hover:bg-brand-700">
-        Go to homepage
-      </a>
-    )}
-  </main>
+  <NotFound />
 </Base>

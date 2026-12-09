@@ -1,0 +1,43 @@
+---
+/**
+ * Any path no other page answers — Astro ranks every named and dynamic route
+ * above this rest route, and the Cloudflare adapter serves a build's own
+ * files (manifest assets) before any route runs, so this sees only what
+ * would otherwise be the static 404: an old-platform URL
+ * (/product/{id}/{slug}, /product-category/{id}/{slug}, an old image at
+ * /public/media/x.jpg) or a page that is gone. One-segment paths are the
+ * landing pages' ([slug].astro), whose API answer carries the same redirect.
+ *
+ * The shop's redirect table is asked (src/lib/catch-all.ts): a row answers
+ * its 301 (or 302), the old link's query string along; anything else is a
+ * real 404 status — never a 200 "soft 404" — and the miss lands in the shop's
+ * 404 list (Website → SEO), where one click makes the redirect. SSR on every
+ * request: the table changes without a deploy. A landing-pages-only build
+ * answers its plain 404 in src/middleware.ts before this runs.
+ */
+export const prerender = false;
+
+import Base from '../layouts/Base.astro';
+import NotFound from '../components/layout/not-found.astro';
+import { getStorefrontGated, resolvePath, type StorefrontGate } from '../lib/api';
+import { catchAllOutcome } from '../lib/catch-all';
+
+// In parallel: the lookup and the shop's meta (Base's branding and plan gate).
+const [gate, outcome]: [StorefrontGate, Awaited<ReturnType<typeof catchAllOutcome>>] = await Promise.all([
+  getStorefrontGated(),
+  catchAllOutcome(Astro.url.pathname, Astro.url.search, resolvePath),
+]);
+
+// A closed shop renders Base's ShopClosed page (the API refuses its lookups
+// on the same gate); no redirect is followed there.
+if (outcome.kind === 'redirect' && !gate.closed) {
+  return Astro.redirect(outcome.to, outcome.status);
+}
+if (!gate.closed) {
+  Astro.response.status = 404;
+}
+---
+
+<Base title="Page not found" noindex={true} gate={gate}>
+  <NotFound />
+</Base>

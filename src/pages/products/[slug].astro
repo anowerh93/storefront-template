@@ -77,16 +77,22 @@ const schemas = product
     ].filter((s): s is Record<string, unknown> => s !== null)
   : [];
 
-// Share card image: the product's own share image (product form → SEO),
-// else its photo — the API's seo.og_image already falls back that way; the
+// Share card image: the API's seo.og_image — the product's main photo, its
+// separate share image (product form → SEO) only when one is set and usable;
 // `image_url` keeps a payload without it working. Its size goes out only
-// when the API sends one. Title and description are unchanged on purpose:
-// they are the search snippet of every product page.
+// when the API sends one.
+//
+// Meta description: the SEO description (the API's seo.description, which
+// is the shop's own text, else the description's opening), then the short
+// description, and only then the bare product name — until Dec 2026 every
+// product page's snippet was its name alone (the API never sent
+// short_description). Blank strings fall through, hence `||`.
+const description = product?.seo?.description || product?.short_description || product?.name;
 ---
 
 <Base
   title={product?.name}
-  description={product?.short_description ?? product?.name}
+  description={description}
   ogImage={product?.seo?.og_image || product?.image_url || undefined}
   ogImageWidth={product?.seo?.og_image_width}
   ogImageHeight={product?.seo?.og_image_height}
