@@ -62,6 +62,45 @@ test('build files, Cloudflare paths and scanner probes are never asked', async (
   }
 });
 
+test('a scan makes no API call: plugins, cgi-bin, actuator, /api/, probe files', async () => {
+  const scan = [
+    '/wp-content/plugins/contact-form-7/readme.txt',
+    '/wp-content/themes/twentytwenty/style.css',
+    '/wp-content/debug.log',
+    '/wp-content/uploads/2024/05/shell.php',
+    '/wp-content/uploads/backup.zip',
+    '/wp-json/wp/v2/users',
+    '/blog/xmlrpc',
+    '/cgi-bin/luci/admin',
+    '/actuator/health',
+    '/manage/actuator/env',
+    '/api/v1/users',
+    '/api/graphql',
+    '/static/js/main.abc123.js',
+    '/assets/css/theme.css',
+    '/assets/fonts/x.woff2',
+    '/config/database.yml',
+    '/site/backup.tar.gz',
+    '/old/dump.sql',
+    '/backup/site.bak',
+    '/sites/default/settings.txt',
+    '/feeds/old-sitemap.xml',
+    '/app/prod.env',
+    '/admin/phpmyadmin/index',
+    '/a/b/c/d/e/f/g/h/i',
+  ];
+  for (const path of scan) {
+    const resolve = resolver({});
+    assert.deepEqual(await catchAllOutcome(path, '', resolve), { kind: 'not_found' }, path);
+    assert.deepEqual(resolve.asked, [], path);
+  }
+  // What an old platform served is still asked.
+  for (const path of ['/product-category/a/b/c/', '/assets/images/old-banner.jpg', '/static/media/photo.webp',
+    '/wp-content/uploads/2023/11/panjabi-1.jpeg', '/shop/apis/old']) {
+    assert.equal(shouldAsk(path), true, path);
+  }
+});
+
 test('withSearch joins with & when the target has a query', () => {
   assert.equal(withSearch('/a', ''), '/a');
   assert.equal(withSearch('/a', '?b=1'), '/a?b=1');

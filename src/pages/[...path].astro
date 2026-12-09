@@ -25,7 +25,7 @@ import { catchAllOutcome } from '../lib/catch-all';
 // In parallel: the lookup and the shop's meta (Base's branding and plan gate).
 const [gate, outcome]: [StorefrontGate, Awaited<ReturnType<typeof catchAllOutcome>>] = await Promise.all([
   getStorefrontGated(),
-  catchAllOutcome(Astro.url.pathname, Astro.url.search, resolvePath),
+  catchAllOutcome(Astro.url.pathname, Astro.url.search, (path) => resolvePath(path, 'catch_all')),
 ]);
 
 // A closed shop renders Base's ShopClosed page (the API refuses its lookups
