@@ -1,17 +1,23 @@
 /**
  * The shop's icon, served from the shop's OWN origin at addresses that never
- * change (Dec 2026): /favicon.ico, /icon-48.png, /icon-96.png, /icon-192.png
- * (src/pages). Google showed no favicon for our shops: the icon's address
- * sat on the image CDN and changed every time reply.bd made the set again,
- * and /favicon.ico was a 302 to it. Google wants a multiple of 48 px at an
- * address that does not move.
+ * change (Dec 2026): /favicon.ico, /icon-48.png, /icon-96.png,
+ * /icon-192.png, /icon-512.png and /apple-touch-icon.png (src/pages).
+ * Google showed no favicon for our shops: the icon's address sat on the
+ * image CDN and changed every time reply.bd made the set again, and
+ * /favicon.ico was a 302 to it. Google wants a multiple of 48 px at an
+ * address that does not move, and it reads every rel=icon and
+ * apple-touch-icon the page offers, so none of them may move.
  *
- * Each route reads the API's `icons` (the PNG set reply.bd makes from the
- * site icon, else the logo) on every request and answers with the CURRENT
- * bytes, so a new icon shows without a rebuild. No 5xx, ever: when the API or
- * the CDN cannot be read the route answers a bundled neutral icon for a few
- * minutes. A shop with no PNG set keeps what it had: its favicon_url's bytes
- * (a 302 for an SVG, as before), and 404 when it has no icon at all.
+ * Each route reads the API's `icons` / `touch_icon_url` (the PNG set reply.bd
+ * makes from the site icon, else the logo) on every request and answers with
+ * the CURRENT bytes, so a new icon shows without a rebuild. It never answers
+ * an icon that is not the shop's (a crawler could keep it as the shop's):
+ *   - the API cannot be read (error, timeout) → 503 + Retry-After;
+ *   - the shop is closed or unknown (402 / 404 / 410) → 404;
+ *   - the CDN cannot be read (error, timeout, not an image, too big) → a 302
+ *     to the CDN address the API named, so the asker tries it itself;
+ *   - a shop with no PNG set keeps what it had: its favicon_url's bytes (a
+ *     302 for an SVG, as before), and 404 when it has no icon at all.
  *
  * reply.bd's AstroDistBuilder keeps these paths on the worker
  * (WORKER_ROUTES): they have an extension, so they look like static assets.
@@ -21,17 +27,29 @@
  */
 
 /** The fixed routes, one per size (src/pages/icon-{size}.png.ts). */
-export const ICON_ROUTE_SIZES = [48, 96, 192] as const;
+export const ICON_ROUTE_SIZES = [48, 96, 192, 512] as const;
 export type IconRouteSize = (typeof ICON_ROUTE_SIZES)[number];
 
 /** /favicon.ico answers with this size (a multiple of 48, small). */
 export const FAVICON_SIZE = 48;
 
+/** The fixed address of the Apple touch icon (src/pages/apple-touch-icon.png.ts). */
+export const TOUCH_ICON_PATH = '/apple-touch-icon.png';
+
 /** The real icon: a day. Google re-reads a favicon rarely. */
 export const ICON_MAX_AGE = 86400;
 
-/** The bundled icon and a 404: a few minutes, so the real one comes back soon. */
-export const FALLBACK_MAX_AGE = 300;
+/** A 404 (closed shop, no icon): a few minutes. */
+export const MISS_MAX_AGE = 300;
+
+/** The 302 to the CDN when its bytes could not be read here: a minute. */
+export const REDIRECT_MAX_AGE = 60;
+
+/** Retry-After of the 503 when the API could not be read. */
+export const RETRY_AFTER_SECONDS = 300;
+
+/** API answers that mean "no such shop here" rather than an outage. */
+const SHOP_GONE_STATUSES = [402, 404, 410];
 
 const META_TIMEOUT_MS = 4000;
 const FETCH_TIMEOUT_MS = 4000;
@@ -40,6 +58,7 @@ const MAX_BYTES = 1024 * 1024;
 export type IconMeta = {
   icons?: { src: string; sizes: string; type: string }[] | null;
   favicon_url?: string | null;
+  touch_icon_url?: string | null;
 } | null | undefined;
 
 export type IconSource = { url: string; legacy: boolean };
@@ -84,11 +103,18 @@ export function iconSourceFor(meta: IconMeta, size: number): IconSource | null {
   return isHttpUrl(meta?.favicon_url) ? { url: meta!.favicon_url!, legacy: true } : null;
 }
 
+/** The Apple touch icon's bytes come from the set's 180 px PNG; none = 404. */
+export function touchSourceFor(meta: IconMeta): IconSource | null {
+  return pngIconsBySize(meta).size > 0 && isHttpUrl(meta?.touch_icon_url)
+    ? { url: meta!.touch_icon_url!, legacy: false }
+    : null;
+}
+
 /**
  * The <link rel="icon"> list for Base.astro: the fixed same-origin route for
- * each size the set has (48, 96, 192), then any other PNG (the 512) on the
- * CDN as before. Empty when the shop has no PNG set: the page then keeps the
- * single favicon_url link.
+ * each size the set has (48, 96, 192, 512), then any other PNG on the CDN.
+ * Empty when the shop has no PNG set: the page then keeps the single
+ * favicon_url link.
  */
 export function iconLinks(meta: IconMeta): { href: string; sizes: string }[] {
   const bySize = pngIconsBySize(meta);
@@ -101,6 +127,11 @@ export function iconLinks(meta: IconMeta): { href: string; sizes: string }[] {
   }
 
   return links;
+}
+
+/** The <link rel="apple-touch-icon"> href for Base.astro, or null for none. */
+export function touchIconLink(meta: IconMeta): string | null {
+  return touchSourceFor(meta) ? TOUCH_ICON_PATH : null;
 }
 
 /** A picture's type from its first bytes; null for anything that is not a raster icon. */
@@ -119,31 +150,40 @@ export function sniffImageType(bytes: Uint8Array): string | null {
   return null;
 }
 
-/** A neutral bag on a slate square, 96 px PNG: answered when the shop's icon cannot be read. */
-const FALLBACK_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAACXBIWXMAAA7EAAAOxAGVKw4bAAAEj0lEQVR42u2dT2ibZRzHP8lkHtpCPQSzCJJBLdIiK4SeemhykIlYNxk56CXtwRZW6GznmF7sogcRysoGE/TS9mLBIHSuKPVg3oFzYH2xBa0wFbpLE8nBQJIduoMeko40ed/a/H0T8v2cSpM8b/L9vO/v/T1PSR8XFRIIhXuB88Ao4AeGgF46FwNIA3eBNTMe263kxa4Kgg8ClwrhC3u2gBtmPLZcFwGBUNgPLAFBZVsRu8CEGY8ZVQsIhMLvAIvKsiaWgVkzHktXJCAQCi8B48qvbmUpZCXBpfCdleBS+M5KcFvUfIXfOIYKDc0TTpR0O98qo4bzou/04MPE7s5W6RWwpGyaxmJhQpsXUJhkqc9vHr3ATPEVcEmZNJ1ZAFfhUvhHeTjCG260tuMk59zkVzWFMwTd5JeUhTP43YXJgXAIN539x5SWECAc5Kl2erM+r4fRkWEAVr/65tBjb154lUQyRSb3CHPrt7b5TK5AKPxvOwQ/f3U6//OzHgBOeT2HnpPJ5kgkU/T3+VnfMLizcbctRLS8gMlImMlIuKrXGvc2iX7yKZlsTveAarh29WLV4QMER4b57Po8Pd1dElBN+K+dDdY8Tn+fv6UltKSAyUi4LuEXS1j46Iq6oOMQGBr837KTSKa4s2GUlZtTXo/tmR44M8BkJMznKzEJsKOnu4vLFyNHBr/3dwrjh5/K2tBMNkdPdxeTkTCJZKqsSzpoVdc3DPaSqZb5zCd8pwevtcqbuTD2MmOvWJeeTDbH8uoaK6tr3N/cLnv819//4MFfD9nffwwu8D//XNlznj55EnBxf3NLAqxKz/uzbxdCOsz6hsHMex9jbu+QyT6yHWN//zHm9g7fxX98UvtLx3tp4AXM7R0SLXIVtMQ8wOf18PUXtyzP+nc/WKh6QuXzelj48Ar9ff6yx15/a7olSlFLdEFz0+OW4U/NRWuaze4lU0zNRS3PdqtjdqQAn9dDsLC+U8z1Wys8+HO35vEz2Zxl5xMcGcZncaPuOAGjFuEfLCPUC7ux7I7dUQLGLCZcxr3Nuq7fZLI5SwljdZzsta0AqxtkPUrPcca0OnZHCQgMDVr+3tzeqfux7Ma0ew8d1QV1Mk1ZirBb27HrQsbOjhI4M1D3bqvSYzVj2aIpE7Gfv/+yLc/OWuchKkFtgARIgAQICZAAIQESICRAAoQESICQAAkQEiABQgIkQEiABAgJkAAhARIgJEAChARIgJAACRASIAFCAiRASIAEiBpoyrckp+aibRlOI74w7oiAdvpHqipBEiAkoMMEGIrBWQFpxeAYaTf5naCFMxhuYE05OMZtF0AgFP4F7SXjBM8cdEE3lEXTWTbjsbQboLAB/a4yaSrR0nnAhDJpGvNmPLZ7SIAZjxnkN6AXjWULuGk3E54tPEE0qO8HJoq3NLfaU74XiKsrakj4ITMeO3SCu6yeKQnNCd+qBB3cD9JASJO0utV8y/Btr4CSq2EcWER7TlbV7QA3i2t+xQKKStJM4SYtEceYZAHRg1bzKFyVjhwIhc8D54Ag2ou4uMYbwG1g7agzvpT/ADDPbmYxgz/qAAAAAElFTkSuQmCC';
-
-export function fallbackIconBytes(): Uint8Array {
-  const raw = atob(FALLBACK_PNG_BASE64);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-
-  return bytes;
-}
-
-function imageResponse(bytes: Uint8Array, type: string, maxAge: number): Response {
+function imageResponse(bytes: Uint8Array, type: string): Response {
   return new Response(bytes as BodyInit, {
     status: 200,
     headers: {
       'Content-Type': type,
-      'Cache-Control': `public, max-age=${maxAge}`,
+      'Cache-Control': `public, max-age=${ICON_MAX_AGE}`,
       'X-Content-Type-Options': 'nosniff',
     },
   });
 }
 
-export function fallbackIconResponse(): Response {
-  return imageResponse(fallbackIconBytes(), 'image/png', FALLBACK_MAX_AGE);
+function notFound(): Response {
+  return new Response('Not found', {
+    status: 404,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': `public, max-age=${MISS_MAX_AGE}` },
+  });
+}
+
+function unavailable(): Response {
+  return new Response('Icon temporarily unavailable', {
+    status: 503,
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Retry-After': String(RETRY_AFTER_SECONDS),
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+function redirectTo(url: string, maxAge: number): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { Location: url, 'Cache-Control': `public, max-age=${maxAge}` },
+  });
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -154,6 +194,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       (err) => { clearTimeout(timer); reject(err); },
     );
   });
+}
+
+/** The API error's HTTP status (ApiError carries one), else null. */
+function statusOf(err: unknown): number | null {
+  const status = (err as { status?: unknown } | null)?.status;
+
+  return typeof status === 'number' ? status : null;
 }
 
 /** The body, or null past MAX_BYTES (read in chunks: a lying Content-Length cannot get past it). */
@@ -186,40 +233,32 @@ async function readCapped(res: Response): Promise<Uint8Array | null> {
   return bytes;
 }
 
-/**
- * The answer for one icon route. `loadMeta` is the API's store meta
- * (getStorefront, edge-cached a minute); `fetchImpl` is fetch (a test
- * passes its own).
- */
-export async function serveIcon(
-  size: number,
+async function serveFrom(
+  pick: (meta: IconMeta) => IconSource | null,
   loadMeta: () => Promise<IconMeta>,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch,
 ): Promise<Response> {
   let meta: IconMeta;
   try {
     meta = await withTimeout(loadMeta(), META_TIMEOUT_MS);
-  } catch {
-    // API unreachable, slow, or the shop closed: never a 5xx.
-    return fallbackIconResponse();
+  } catch (err) {
+    const status = statusOf(err);
+
+    // A closed or unknown shop has no icon to give; anything else is an
+    // outage: ask again later, never answer another picture.
+    return status !== null && SHOP_GONE_STATUSES.includes(status) ? notFound() : unavailable();
   }
 
-  const source = iconSourceFor(meta, size);
+  const source = pick(meta);
   if (!source) {
     // The shop has no icon at all: as before.
-    return new Response('Not found', {
-      status: 404,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': `public, max-age=${FALLBACK_MAX_AGE}` },
-    });
+    return notFound();
   }
 
   // An SVG site icon (no PNG set is made from one) keeps the old 302: an SVG
   // served from the shop's own origin could run script there.
   if (source.legacy && isSvgUrl(source.url)) {
-    return new Response(null, {
-      status: 302,
-      headers: { Location: source.url, 'Cache-Control': 'public, max-age=3600' },
-    });
+    return redirectTo(source.url, 3600);
   }
 
   try {
@@ -229,8 +268,31 @@ export async function serveIcon(
     const type = bytes ? sniffImageType(bytes) : null;
     if (!bytes || !type) throw new Error('not an icon');
 
-    return imageResponse(bytes, type, ICON_MAX_AGE);
+    return imageResponse(bytes, type);
   } catch {
-    return fallbackIconResponse();
+    // The CDN could not be read from here: send the asker to the address
+    // the API named, briefly, rather than answer another picture.
+    return redirectTo(source.url, REDIRECT_MAX_AGE);
   }
+}
+
+/**
+ * The answer for one icon route. `loadMeta` is the API's store meta
+ * (getStorefront, edge-cached a minute); `fetchImpl` is fetch (a test
+ * passes its own).
+ */
+export function serveIcon(
+  size: number,
+  loadMeta: () => Promise<IconMeta>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  return serveFrom((meta) => iconSourceFor(meta, size), loadMeta, fetchImpl);
+}
+
+/** The answer for /apple-touch-icon.png: the set's 180 px PNG; none = 404. */
+export function serveTouchIcon(
+  loadMeta: () => Promise<IconMeta>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  return serveFrom(touchSourceFor, loadMeta, fetchImpl);
 }

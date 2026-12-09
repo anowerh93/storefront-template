@@ -4,12 +4,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ICON_MAX_AGE,
-  FALLBACK_MAX_AGE,
-  fallbackIconBytes,
+  MISS_MAX_AGE,
+  REDIRECT_MAX_AGE,
+  RETRY_AFTER_SECONDS,
   iconLinks,
   iconSourceFor,
   serveIcon,
+  serveTouchIcon,
   sniffImageType,
+  touchIconLink,
   type IconMeta,
 } from './site-icon.ts';
 
@@ -17,8 +20,21 @@ const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2
 const WEBP = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 9]);
 
 const icon = (size: number) => ({ src: `https://cdn.example.com/storefronts/icon/${size}.png`, sizes: `${size}x${size}`, type: 'image/png' });
-const fullSet: IconMeta = { icons: [icon(192), icon(512), icon(48), icon(96)], favicon_url: 'https://cdn.example.com/icon.webp' };
-const oldSet: IconMeta = { icons: [icon(192), icon(512)], favicon_url: 'https://cdn.example.com/icon.webp' };
+const TOUCH = 'https://cdn.example.com/storefronts/icon/touch.png';
+const fullSet: IconMeta = {
+  icons: [icon(192), icon(512), icon(48), icon(96)],
+  favicon_url: 'https://cdn.example.com/icon.webp',
+  touch_icon_url: TOUCH,
+};
+const oldSet: IconMeta = { icons: [icon(192), icon(512)], favicon_url: 'https://cdn.example.com/icon.webp', touch_icon_url: TOUCH };
+
+class FakeApiError extends Error {
+  status: number;
+  constructor(status: number) {
+    super(`API failed: ${status}`);
+    this.status = status;
+  }
+}
 
 function fakeFetch(answers: Record<string, Response | (() => Response)>, seen: string[] = []): typeof fetch {
   return (async (input: RequestInfo | URL) => {
@@ -39,6 +55,7 @@ test('each size reads its own PNG, else the next larger, else the largest', () =
   assert.equal(iconSourceFor(fullSet, 48)?.url, icon(48).src);
   assert.equal(iconSourceFor(fullSet, 96)?.url, icon(96).src);
   assert.equal(iconSourceFor(fullSet, 192)?.url, icon(192).src);
+  assert.equal(iconSourceFor(fullSet, 512)?.url, icon(512).src);
   // A set made before the small sizes: the 192 answers for 48 and 96.
   assert.equal(iconSourceFor(oldSet, 48)?.url, icon(192).src);
   assert.equal(iconSourceFor({ icons: [icon(48)] }, 192)?.url, icon(48).src);
@@ -55,18 +72,23 @@ test('no PNG set: the old favicon_url, and no icon at all is null', () => {
   assert.equal(iconSourceFor({ icons: [{ src: 'javascript:alert(1)', sizes: '48x48', type: 'image/png' }] }, 48), null);
 });
 
-test('the page links the fixed same-origin routes and the 512 on the CDN', () => {
+test('the page links only fixed same-origin addresses', () => {
   assert.deepEqual(iconLinks(fullSet), [
     { href: '/icon-48.png', sizes: '48x48' },
     { href: '/icon-96.png', sizes: '96x96' },
     { href: '/icon-192.png', sizes: '192x192' },
-    { href: icon(512).src, sizes: '512x512' },
+    { href: '/icon-512.png', sizes: '512x512' },
   ]);
   assert.deepEqual(iconLinks(oldSet), [
     { href: '/icon-192.png', sizes: '192x192' },
-    { href: icon(512).src, sizes: '512x512' },
+    { href: '/icon-512.png', sizes: '512x512' },
   ]);
-  assert.deepEqual(iconLinks({ icons: [], favicon_url: 'https://cdn.example.com/icon.webp' }), []);
+  assert.equal(touchIconLink(fullSet), '/apple-touch-icon.png');
+
+  // No PNG set: no fixed links, the page keeps its single favicon_url link.
+  const legacy: IconMeta = { icons: [], favicon_url: 'https://cdn.example.com/icon.webp', touch_icon_url: TOUCH };
+  assert.deepEqual(iconLinks(legacy), []);
+  assert.equal(touchIconLink(legacy), null);
   assert.deepEqual(iconLinks(undefined), []);
 });
 
@@ -81,6 +103,10 @@ test('the route answers 200 with the current bytes, cached a day', async () => {
   assert.equal(res.headers.get('Location'), null);
   assert.deepEqual(await bytesOf(res), PNG);
   assert.deepEqual(seen, [icon(48).src]);
+
+  const touch = await serveTouchIcon(async () => fullSet, fakeFetch({ [TOUCH]: new Response(PNG) }));
+  assert.equal(touch.status, 200);
+  assert.deepEqual(await bytesOf(touch), PNG);
 });
 
 test('the type comes from the bytes, not from what the CDN says', async () => {
@@ -91,24 +117,42 @@ test('the type comes from the bytes, not from what the CDN says', async () => {
   assert.equal(res.headers.get('Content-Type'), 'image/png');
 });
 
-test('a failed API, CDN or body is the bundled icon for a few minutes, never a 5xx', async () => {
-  const fallback = fallbackIconBytes();
-  assert.equal(sniffImageType(fallback), 'image/png');
-
-  const cases: [string, () => Promise<IconMeta>, typeof fetch][] = [
-    ['API throws', async () => { throw new Error('402'); }, fakeFetch({})],
-    ['CDN 404', async () => fullSet, fakeFetch({ [icon(48).src]: new Response('gone', { status: 404 }) })],
-    ['CDN 502', async () => fullSet, fakeFetch({ [icon(48).src]: new Response('bad', { status: 502 }) })],
-    ['CDN unreachable', async () => fullSet, fakeFetch({})],
-    ['not a picture', async () => fullSet, fakeFetch({ [icon(48).src]: new Response('<html>') })],
-    ['too big', async () => fullSet, fakeFetch({ [icon(48).src]: () => new Response(new Uint8Array(2 * 1024 * 1024)) })],
+test('an API that cannot be read is a 503 to retry, never another picture', async () => {
+  const cases: [string, () => Promise<IconMeta>][] = [
+    ['network error', async () => { throw new TypeError('fetch failed'); }],
+    ['API 500', async () => { throw new FakeApiError(500); }],
+    ['API throttled', async () => { throw new FakeApiError(429); }],
   ];
-  for (const [name, loadMeta, fetchImpl] of cases) {
-    const res = await serveIcon(48, loadMeta, fetchImpl);
-    assert.equal(res.status, 200, name);
-    assert.equal(res.headers.get('Content-Type'), 'image/png', name);
-    assert.equal(res.headers.get('Cache-Control'), `public, max-age=${FALLBACK_MAX_AGE}`, name);
-    assert.deepEqual(await bytesOf(res), fallback, name);
+  for (const [name, loadMeta] of cases) {
+    const res = await serveIcon(48, loadMeta, fakeFetch({}));
+    assert.equal(res.status, 503, name);
+    assert.equal(res.headers.get('Retry-After'), String(RETRY_AFTER_SECONDS), name);
+    assert.equal(res.headers.get('Cache-Control'), 'no-store', name);
+    assert.notEqual(res.headers.get('Content-Type'), 'image/png', name);
+  }
+});
+
+test('a closed or unknown shop is a 404', async () => {
+  for (const status of [402, 404, 410]) {
+    const res = await serveIcon(48, async () => { throw new FakeApiError(status); }, fakeFetch({}));
+    assert.equal(res.status, 404, String(status));
+    assert.equal(res.headers.get('Cache-Control'), `public, max-age=${MISS_MAX_AGE}`);
+  }
+});
+
+test('a CDN that cannot be read here is a short 302 to the address the API named', async () => {
+  const cases: [string, typeof fetch][] = [
+    ['CDN 404', fakeFetch({ [icon(48).src]: new Response('gone', { status: 404 }) })],
+    ['CDN 502', fakeFetch({ [icon(48).src]: new Response('bad', { status: 502 }) })],
+    ['CDN unreachable', fakeFetch({})],
+    ['not a picture', fakeFetch({ [icon(48).src]: new Response('<html>') })],
+    ['too big', fakeFetch({ [icon(48).src]: () => new Response(new Uint8Array(2 * 1024 * 1024)) })],
+  ];
+  for (const [name, fetchImpl] of cases) {
+    const res = await serveIcon(48, async () => fullSet, fetchImpl);
+    assert.equal(res.status, 302, name);
+    assert.equal(res.headers.get('Location'), icon(48).src, name);
+    assert.equal(res.headers.get('Cache-Control'), `public, max-age=${REDIRECT_MAX_AGE}`, name);
   }
 });
 
@@ -125,7 +169,11 @@ test('a shop with no PNG set keeps its old icon; none at all is a 404', async ()
 
   const none = await serveIcon(48, async () => ({ icons: [], favicon_url: null }), fakeFetch({}));
   assert.equal(none.status, 404);
-  assert.equal(none.headers.get('Cache-Control'), `public, max-age=${FALLBACK_MAX_AGE}`);
+  assert.equal(none.headers.get('Cache-Control'), `public, max-age=${MISS_MAX_AGE}`);
+
+  // No PNG set: no touch icon to serve.
+  const touch = await serveTouchIcon(async () => ({ icons: [], favicon_url: null, touch_icon_url: TOUCH }), fakeFetch({}));
+  assert.equal(touch.status, 404);
 });
 
 test('the raster types an icon may be', () => {

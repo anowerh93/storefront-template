@@ -5,7 +5,7 @@ import { serveIcon } from '../lib/site-icon';
 /**
  * /icon-96.png — the shop's CURRENT 96 px PNG icon, from its own origin at an
  * address that never changes (Base.astro links it). SSR, so a new icon shows
- * without a redeploy. See src/lib/site-icon.ts (never a 5xx).
+ * without a redeploy. See src/lib/site-icon.ts for what a failure answers.
  */
 export const prerender = false;
 

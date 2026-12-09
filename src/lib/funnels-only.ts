@@ -8,7 +8,8 @@
  * so this build serves the same set of pages and nothing more:
  *   - the funnel at /{slug}, and the /f/{slug} redirect to it;
  *   - the order page /order/{number} (thank-you, tracking, payment return);
- *   - robots.txt and the favicon (/favicon.ico, /icon-{48,96,192}.png);
+ *   - robots.txt and the icons (/favicon.ico, /icon-{48,96,192,512}.png,
+ *     /apple-touch-icon.png);
  *   - "/", as a page with the shop's name and the head it configured
  *     (src/funnels-only/root.astro): Google and Bing verify a domain there.
  * Every other route answers a plain 404 (src/middleware.ts). The catalogue
@@ -40,6 +41,8 @@ export const FUNNELS_ONLY_ROUTES: readonly string[] = [
   '/icon-48.png',
   '/icon-96.png',
   '/icon-192.png',
+  '/icon-512.png',
+  '/apple-touch-icon.png',
   '/404',
   FUNNELS_ONLY_ROOT_ROUTE,
 ];

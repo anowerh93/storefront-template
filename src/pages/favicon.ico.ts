@@ -8,7 +8,7 @@ import { FAVICON_SIZE, serveIcon } from '../lib/site-icon';
  * redeploy: 200 with the shop's CURRENT 48 px PNG's bytes (the API's
  * `icons`), from this very origin. It was a 302 to the image CDN, whose
  * address changed with every new icon, and Google kept no favicon. See
- * src/lib/site-icon.ts for the fallbacks (never a 5xx).
+ * src/lib/site-icon.ts for what a failure answers.
  */
 export const prerender = false;
 
