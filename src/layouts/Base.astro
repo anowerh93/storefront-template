@@ -17,6 +17,7 @@ import { brandCssVars } from '../lib/theme';
 import { CDN_HOST } from '../lib/img';
 import { isMirrorHost, MIRROR_HOST_SUFFIXES } from '../lib/mirror';
 import { FUNNELS_ONLY_ROOT_ROUTE } from '../lib/funnels-only';
+import { iconLinks, touchIconLink } from '../lib/site-icon';
 import type { StorefrontMeta } from '../lib/types';
 
 export interface Props {
@@ -156,7 +157,12 @@ const favicon = meta?.favicon_url ?? meta?.logo_url ?? null;
 // behind favicon_url is WebP, which Google does not take as a favicon. An
 // API without the set keeps the old single link exactly as before.
 const pngIcons = (meta?.icons ?? []).filter((i) => i && typeof i.src === 'string' && i.src !== '');
-const touchIcon = pngIcons.length > 0 ? (meta?.touch_icon_url || null) : null;
+// Dec 2026: every icon is linked at this origin's fixed routes (/icon-48.png
+// … /icon-512.png, /apple-touch-icon.png, src/lib/site-icon.ts), which answer
+// with the CURRENT bytes: Google keeps no favicon whose address keeps moving,
+// and the CDN address changes with every new icon. Empty = no PNG set.
+const shopIconLinks = iconLinks(meta);
+const touchIcon = touchIconLink(meta);
 
 // Canonical — always the tenant's PUBLIC origin (custom domain when
 // verified), never this request's host, so the pages.dev mirror points
@@ -257,9 +263,11 @@ const ldJson = schema.map((s) => JSON.stringify(s).replace(/</g, '\\u003c'));
     {finalDescription && <meta name="twitter:description" content={finalDescription} />}
     {finalOgImage && <meta name="twitter:image" content={finalOgImage} />}
 
-    {pngIcons.length > 0
-      ? pngIcons.map((icon) => <link rel="icon" type={icon.type || 'image/png'} sizes={icon.sizes || undefined} href={icon.src} />)
-      : favicon && <link rel="icon" href={favicon} />}
+    {shopIconLinks.length > 0
+      ? shopIconLinks.map((icon) => <link rel="icon" type="image/png" sizes={icon.sizes} href={icon.href} />)
+      : pngIcons.length > 0
+        ? pngIcons.map((icon) => <link rel="icon" type={icon.type || 'image/png'} sizes={icon.sizes || undefined} href={icon.src} />)
+        : favicon && <link rel="icon" href={favicon} />}
     {touchIcon && <link rel="apple-touch-icon" sizes="180x180" href={touchIcon} />}
 
     {/* Warm the image-CDN connection early — the LCP hero lives on this host,
