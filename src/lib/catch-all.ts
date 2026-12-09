@@ -4,20 +4,55 @@
  * old image at /public/media/x.jpg) or a page that is gone. The shop's
  * redirect table is asked (the API's /resolve, which also logs the miss into
  * the shop's 404 list on Website → SEO); a row answers a 301 (or its own
- * 302), anything else is a real 404. The lookup is marked `via=catch_all`:
- * the API counts it in buckets of its own, so a scan of one shop never
- * starves the lookups of a renamed product, category or post.
+ * 302), the API's "no redirect" is a real 404. The lookup is marked
+ * `via=catch_all`: the API counts it in buckets of its own, so a scan of one
+ * shop never starves the lookups of a renamed product, category or post.
+ *
+ * A lookup that did not happen (throttled, the API down or slow, an answer
+ * that is not the API's) is a 503 with Retry-After, never a 404: a 404 tells
+ * Google the old URL is gone, and it drops it with the ranking its 301 would
+ * have carried. The [slug] pages' fallback (products, categories, blog) asks
+ * through the same lookupOutcome() and answerMiss().
  *
  * Kept out of the .astro frontmatter: the live builder's Astro compiler
  * (2.13.x) misreads a regex with "/" in a character class there.
  */
 
-/** What the catch-all page does with a request. */
-export type CatchAllOutcome =
+/** What a page that found nothing does with the request. */
+export type LookupOutcome =
   | { kind: 'redirect'; to: string; status: 301 | 302 }
-  | { kind: 'not_found' };
+  | { kind: 'not_found' }
+  | { kind: 'unavailable' };
 
+/** What the catch-all page does with a request. */
+export type CatchAllOutcome = LookupOutcome;
+
+/**
+ * The redirect row, or null when there is none. Anything thrown is read by
+ * isDefinitiveMiss(): the API's own 404 is a miss, everything else a failure.
+ */
 export type Resolver = (path: string) => Promise<{ to: string; status: number } | null>;
+
+/** How long a lookup may take before the page answers 503 instead. */
+export const LOOKUP_TIMEOUT_MS = 4000;
+
+/** Retry-After of that 503, in seconds. */
+export const RETRY_AFTER_SECONDS = 300;
+
+/**
+ * The API's definitive "no" for /resolve: its 404 envelope with no row for
+ * the path (`no_redirect`) or no such shop (`storefront_not_found`). A 404
+ * without that envelope (a proxy's, another host's), a 429, a 5xx, a network
+ * error or a timeout is a lookup that did not happen.
+ */
+const DEFINITIVE_MISS_CODES = new Set(['no_redirect', 'storefront_not_found']);
+
+export function isDefinitiveMiss(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const { status, code } = err as { status?: unknown; code?: unknown };
+
+  return status === 404 && typeof code === 'string' && DEFINITIVE_MISS_CODES.has(code);
+}
 
 /**
  * Paths never asked about: a build's own files (a stale /_astro chunk after a
@@ -99,22 +134,70 @@ export function withSearch(to: string, search: string): string {
   return to + (to.includes('?') ? '&' : '?') + query;
 }
 
-/**
- * Decide a request. The resolver's failure is a 404, never an error page:
- * the API being down must not turn every old link into a 500.
- */
-export async function catchAllOutcome(pathname: string, search: string, resolve: Resolver): Promise<CatchAllOutcome> {
-  if (!shouldAsk(pathname)) return { kind: 'not_found' };
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('redirect lookup timed out')), ms);
+  });
 
-  let found: { to: string; status: number } | null = null;
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Ask the redirect table about one path. A row is followed (as a local path
+ * only), the API's "no redirect" is not_found, and a lookup that did not
+ * happen is unavailable — never an error page: the API being down must not
+ * turn every old link into a 500.
+ */
+export async function lookupOutcome(
+  pathname: string,
+  search: string,
+  resolve: Resolver,
+  timeoutMs: number = LOOKUP_TIMEOUT_MS,
+): Promise<LookupOutcome> {
+  let found: { to: string; status: number } | null;
   try {
-    found = await resolve(pathname);
-  } catch {
-    found = null;
+    found = await withTimeout(resolve(pathname), timeoutMs);
+  } catch (err) {
+    return isDefinitiveMiss(err) ? { kind: 'not_found' } : { kind: 'unavailable' };
   }
 
   const to = localTarget(found?.to, pathname);
   if (!to) return { kind: 'not_found' };
 
   return { kind: 'redirect', to: withSearch(to, search), status: found?.status === 302 ? 302 : 301 };
+}
+
+/** Decide a request to the catch-all: a path it never asks about is a plain 404. */
+export async function catchAllOutcome(
+  pathname: string,
+  search: string,
+  resolve: Resolver,
+  timeoutMs: number = LOOKUP_TIMEOUT_MS,
+): Promise<CatchAllOutcome> {
+  if (!shouldAsk(pathname)) return { kind: 'not_found' };
+
+  return lookupOutcome(pathname, search, resolve, timeoutMs);
+}
+
+/**
+ * The status and headers of a page that found nothing: 503, Retry-After and
+ * no-store when the lookup did not happen (no cache may keep it), else a real
+ * 404 as before.
+ */
+export function missResponse(outcome: { kind: string }): { status: 404 | 503; headers: Record<string, string> } {
+  if (outcome.kind === 'unavailable') {
+    return { status: 503, headers: { 'Retry-After': String(RETRY_AFTER_SECONDS), 'Cache-Control': 'no-store' } };
+  }
+
+  return { status: 404, headers: {} };
+}
+
+/** Put missResponse() on a page's response (Astro.response). */
+export function answerMiss(response: { status?: number; headers: Headers }, outcome: { kind: string }): void {
+  const { status, headers } = missResponse(outcome);
+  response.status = status;
+  for (const [name, value] of Object.entries(headers)) {
+    response.headers.set(name, value);
+  }
 }

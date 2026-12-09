@@ -21,7 +21,8 @@
 export const prerender = false;
 
 import Base from '../../layouts/Base.astro';
-import { getCategories, getProduct, getStorefrontGated, resolvePath, type StorefrontGate } from '../../lib/api';
+import { getCategories, getProduct, getStorefrontGated, lookupRedirect, type StorefrontGate } from '../../lib/api';
+import { answerMiss, lookupOutcome } from '../../lib/catch-all';
 import { breadcrumbSchema, faqSchema, productSchema } from '../../lib/schema';
 import { ProductDetailPage } from '../../views/product-detail';
 import type { Category, ProductDetail } from '../../lib/types';
@@ -51,13 +52,15 @@ const meta = gate.meta;
 // shop: the missing product is the plan gate 402ing, and the honest render
 // is Base's ShopClosed (200 + noindex), not a 404.
 if (!product && !gate.closed) {
-  const redirect = await resolvePath(`/products/${slug}`);
-  if (redirect?.to?.startsWith('/')) {
-    return Astro.redirect(redirect.to, redirect.status === 302 ? 302 : 301);
+  const miss = await lookupOutcome(`/products/${slug}`, '', lookupRedirect);
+  if (miss.kind === 'redirect') {
+    return Astro.redirect(miss.to, miss.status);
   }
   // Real 404 status — the in-place not-found view with a 200 is a "soft
-  // 404" that search engines flag and keep crawling.
-  Astro.response.status = 404;
+  // 404" that search engines flag and keep crawling. A lookup that did not
+  // happen (the API throttled, down or slow) is a 503 + Retry-After instead
+  // (answerMiss): Google must not drop a live product for an outage.
+  answerMiss(Astro.response, miss);
 }
 
 // JSON-LD: Product (+ratings/reviews) + breadcrumb trail (+FAQ when the

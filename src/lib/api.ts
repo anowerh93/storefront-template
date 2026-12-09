@@ -415,17 +415,29 @@ export function getSitemap() {
  * through to their normal 404 render. The miss itself is recorded in the
  * tenant's 404 log server-side by this same call.
  */
-export async function resolvePath(path: string, via?: 'catch_all'): Promise<{ to: string; status: number } | null> {
+export async function resolvePath(path: string): Promise<{ to: string; status: number } | null> {
   try {
-    // cache:false — every call has a server-side effect (404 logging /
-    // redirect hit counting), and a cached miss would mask a redirect the
-    // tenant just created. `via: 'catch_all'` (src/pages/[...path].astro)
-    // puts the lookup in the API's own per-shop buckets for those, apart
-    // from the product / category / post lookups.
-    return await apiFetch<{ to: string; status: number }>('/resolve', { params: { path, via }, cache: false });
+    return await lookupRedirect(path);
   } catch {
     return null;
   }
+}
+
+/**
+ * The raw /resolve call: the redirect row, or the ApiError thrown — a 404
+ * `no_redirect` when there is no row, anything else when the lookup did not
+ * happen. Pages that must tell the two apart (a 404 vs a 503) pass this to
+ * lookupOutcome() (src/lib/catch-all.ts); resolvePath() above folds both
+ * into null.
+ *
+ * cache:false — every call has a server-side effect (404 logging / redirect
+ * hit counting), and a cached miss would mask a redirect the tenant just
+ * created. `via: 'catch_all'` (src/pages/[...path].astro) puts the lookup in
+ * the API's own per-shop buckets for those, apart from the product /
+ * category / post lookups.
+ */
+export function lookupRedirect(path: string, via?: 'catch_all'): Promise<{ to: string; status: number }> {
+  return apiFetch<{ to: string; status: number }>('/resolve', { params: { path, via }, cache: false });
 }
 
 export function getMessengerLink(opts: { productId?: number; variant?: string } = {}) {
