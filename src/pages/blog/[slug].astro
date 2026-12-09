@@ -7,7 +7,8 @@
 export const prerender = false;
 
 import Base from '../../layouts/Base.astro';
-import { getBlogPost, getStorefrontGated, getCategories, resolvePath, type StorefrontGate } from '../../lib/api';
+import { getBlogPost, getStorefrontGated, getCategories, lookupRedirect, type StorefrontGate } from '../../lib/api';
+import { answerMiss, lookupOutcome } from '../../lib/catch-all';
 import { articleSchema, breadcrumbSchema } from '../../lib/schema';
 import { BlogDetailPage } from '../../views/blog-detail-page';
 import type { BlogPostDetail, Category } from '../../lib/types';
@@ -28,11 +29,12 @@ const meta = gate.meta;
 // Skipped on a closed shop: the missing post is the plan gate 402ing, and
 // the honest render is Base's ShopClosed (200 + noindex), not a 404.
 if (!post && !gate.closed) {
-  const redirect = await resolvePath(`/blog/${slug}`);
-  if (redirect?.to?.startsWith('/')) {
-    return Astro.redirect(redirect.to, redirect.status === 302 ? 302 : 301);
+  const miss = await lookupOutcome(`/blog/${slug}`, '', lookupRedirect);
+  if (miss.kind === 'redirect') {
+    return Astro.redirect(miss.to, miss.status);
   }
-  Astro.response.status = 404;
+  // A 404, or a 503 when the lookup did not happen (see products/[slug].astro).
+  answerMiss(Astro.response, miss);
 }
 
 const origin = (meta?.public_url ?? Astro.url.origin).replace(/\/+$/, '');

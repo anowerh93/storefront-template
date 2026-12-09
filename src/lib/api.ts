@@ -395,8 +395,10 @@ export function getOffer(token: string) {
 }
 
 // `image` (product photo / category banner / blog cover) is optional so
-// older cached API payloads without the key stay type-honest.
-export type SitemapPage = { path: string; lastmod: string | null; image?: string | null };
+// older cached API payloads without the key stay type-honest. `images` (a
+// product page's gallery after the main photo, Dec 2026) each become an
+// image:image entry too; absent from an older API.
+export type SitemapPage = { path: string; lastmod: string | null; image?: string | null; images?: string[] | null };
 
 /**
  * Page inventory for sitemap.xml. Paths only — the SSR route prefixes its
@@ -415,13 +417,27 @@ export function getSitemap() {
  */
 export async function resolvePath(path: string): Promise<{ to: string; status: number } | null> {
   try {
-    // cache:false — every call has a server-side effect (404 logging /
-    // redirect hit counting), and a cached miss would mask a redirect the
-    // tenant just created.
-    return await apiFetch<{ to: string; status: number }>('/resolve', { params: { path }, cache: false });
+    return await lookupRedirect(path);
   } catch {
     return null;
   }
+}
+
+/**
+ * The raw /resolve call: the redirect row, or the ApiError thrown — a 404
+ * `no_redirect` when there is no row, anything else when the lookup did not
+ * happen. Pages that must tell the two apart (a 404 vs a 503) pass this to
+ * lookupOutcome() (src/lib/catch-all.ts); resolvePath() above folds both
+ * into null.
+ *
+ * cache:false — every call has a server-side effect (404 logging / redirect
+ * hit counting), and a cached miss would mask a redirect the tenant just
+ * created. `via: 'catch_all'` (src/pages/[...path].astro) puts the lookup in
+ * the API's own per-shop buckets for those, apart from the product /
+ * category / post lookups.
+ */
+export function lookupRedirect(path: string, via?: 'catch_all'): Promise<{ to: string; status: number }> {
+  return apiFetch<{ to: string; status: number }>('/resolve', { params: { path, via }, cache: false });
 }
 
 export function getMessengerLink(opts: { productId?: number; variant?: string } = {}) {

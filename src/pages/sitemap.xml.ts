@@ -21,11 +21,21 @@ const xmlEscape = (s: string) =>
     ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c] as string,
   );
 
+/**
+ * The page's photos: the main one, then a product's gallery (`images`, Dec
+ * 2026), each once. Google reads up to 1,000 image:image entries per URL;
+ * the API sends at most 20 gallery photos.
+ */
+function imagesOf(page: SitemapPage): string[] {
+  const all = [page.image, ...(Array.isArray(page.images) ? page.images : [])];
+  return all.filter((src, i): src is string => typeof src === 'string' && src !== '' && all.indexOf(src) === i);
+}
+
 export const GET: APIRoute = async ({ url }) => {
-  // SitemapPage.image (product photo / category banner / blog cover) renders
-  // as a Google image-sitemap extension so photos get discovered by Google
-  // Images — a real shopping channel in BD. Absent on older cached API
-  // payloads; entries simply omit the block.
+  // SitemapPage.image (product photo / category banner / blog cover) and a
+  // product's gallery (`images`) render as Google image-sitemap entries so
+  // photos get discovered by Google Images — a real shopping channel in BD.
+  // Absent on older cached API payloads; entries simply omit the block.
   let pages: SitemapPage[] = [];
   try {
     // MIRROR hosts ({slug}.shop.reply.bd / *.pages.dev while a custom domain
@@ -53,9 +63,9 @@ export const GET: APIRoute = async ({ url }) => {
         '  <url>\n' +
         `    <loc>${xmlEscape(origin + p.path)}</loc>\n` +
         (p.lastmod ? `    <lastmod>${xmlEscape(p.lastmod)}</lastmod>\n` : '') +
-        (p.image
-          ? `    <image:image><image:loc>${xmlEscape(p.image)}</image:loc></image:image>\n`
-          : '') +
+        imagesOf(p)
+          .map((src) => `    <image:image><image:loc>${xmlEscape(src)}</image:loc></image:image>\n`)
+          .join('') +
         '  </url>',
     )
     .join('\n');

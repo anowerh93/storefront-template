@@ -9,7 +9,8 @@
 export const prerender = false;
 
 import Base from '../../layouts/Base.astro';
-import { getCategory, getStorefrontGated, getCategories, resolvePath, type ProductSort, type StorefrontGate } from '../../lib/api';
+import { getCategory, getStorefrontGated, getCategories, lookupRedirect, type ProductSort, type StorefrontGate } from '../../lib/api';
+import { answerMiss, lookupOutcome } from '../../lib/catch-all';
 import { breadcrumbSchema, collectionPageSchema } from '../../lib/schema';
 import { CategoryDetailPage } from '../../views/category-detail';
 import type { Category, Paginated, ProductCard } from '../../lib/types';
@@ -41,12 +42,13 @@ const meta = gate.meta;
 // Skipped on a closed shop: the missing category is the plan gate 402ing,
 // and the honest render is Base's ShopClosed (200 + noindex), not a 404.
 if (!res && !gate.closed) {
-  const redirect = await resolvePath(`/categories/${slug}`);
-  if (redirect?.to?.startsWith('/')) {
-    return Astro.redirect(redirect.to, redirect.status === 302 ? 302 : 301);
+  const miss = await lookupOutcome(`/categories/${slug}`, '', lookupRedirect);
+  if (miss.kind === 'redirect') {
+    return Astro.redirect(miss.to, miss.status);
   }
-  // Real 404 status, not a soft 404 (see products/[slug].astro).
-  Astro.response.status = 404;
+  // Real 404 status, not a soft 404; a failed lookup is a 503 (see
+  // products/[slug].astro).
+  answerMiss(Astro.response, miss);
 }
 
 // JSON-LD: CollectionPage + breadcrumb trail on the canonical origin.
