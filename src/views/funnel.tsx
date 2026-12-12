@@ -14,6 +14,7 @@ import {
 import type { CreateOrderInput, FunnelData, FunnelBlockConfig, FunnelProduct, PaymentMethod, ProductCard, StorefrontMeta } from '../lib/types';
 import { ApiError, orderIdempotencyKey, refreshPaymentMeta, submitOrder } from '../lib/api';
 import { BD_PHONE_RE, getCartKey, useAbandonedCapture } from '../lib/abandoned';
+import { attributionFor } from '../lib/attribution';
 import { sizeOptions, optionNames, sizePickerHeading } from '../lib/variants';
 import { formatBDT, discountPct } from '../lib/format';
 import { cartShipsFree, deliveryFee, variantFreeDelivery } from '../lib/free-delivery';
@@ -1187,7 +1188,6 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
     const v = form.getValues();
     const phone = (v.customer_phone ?? '').trim();
     if (!BD_PHONE_RE.test(phone)) return null;
-    const sp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     return {
       cart_key: getCartKey(),
       source: 'funnel',
@@ -1202,10 +1202,10 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
         ...(sizeChoice ? { variant: { size: sizeChoice } } : {}),
         quantity: qty,
       }],
-      utm_source: sp?.get('utm_source') || undefined,
-      utm_medium: sp?.get('utm_medium') || undefined,
-      utm_campaign: sp?.get('utm_campaign') || undefined,
       funnel_url: typeof window !== 'undefined' ? window.location.href : undefined,
+      // Where the shopper came from (the visit's utm_* included): always
+      // sent. Never an offer here: its beacon is off (above).
+      ...attributionFor('landing'),
     };
   });
   useEffect(() => {
@@ -1224,7 +1224,6 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
     if (sizeMissing) return; // the button is disabled — belt and braces
     if (inflight.current) return;
     if (waitLeft > 0) return; // locked — see usePayWait
-    const sp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const input: CreateOrderInput = {
       customer_name:  values.customer_name,
       customer_phone: values.customer_phone,
@@ -1248,9 +1247,11 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
         ...(sizeChoice ? { variant: { size: sizeChoice } } : {}),
         quantity: qty,
       }],
-      utm_source:     sp?.get('utm_source') || undefined,
-      utm_medium:     sp?.get('utm_medium') || undefined,
-      utm_campaign:   sp?.get('utm_campaign') || undefined,
+      // Where the shopper came from: the visit's utm_* (the ad's, also when
+      // it landed on another page first), referrer host, landing path (an
+      // offer link's as "/offer"), first touch, Meta ids. `entry` + `ref_host`
+      // always: a funnel page is "landing", a private offer link "offer".
+      ...attributionFor(offerToken ? 'offer' : 'landing'),
       funnel_url:     typeof window !== 'undefined' ? withoutOfferToken(window.location.href, offerToken) : undefined,
       ...(offerToken ? { offer_token: offerToken } : {}),
       // Abandoned Cart Recovery: read BEFORE markOrdered() rotates the key.
