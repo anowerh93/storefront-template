@@ -420,5 +420,12 @@ const ldJson = schema.map((s) => JSON.stringify(s).replace(/</g, '\\u003c'));
         }
       });
     </script>
+    <script>
+      // Where the shopper came from (lib/attribution): this page view's
+      // utm_* / click kind / referrer host / landing path, read on the
+      // visit's first page and kept for the order and the cart beacon.
+      import { captureVisit } from '../lib/attribution';
+      captureVisit();
+    </script>
   </body>
 </html>

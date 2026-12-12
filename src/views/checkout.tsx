@@ -6,6 +6,7 @@ import { ShoppingCart, Truck, Minus, Plus, UserPlus, Trash2, Loader2, ShoppingBa
 import type { Category, CreateOrderInput, PaymentMethod, ProductDetail, StorefrontMeta } from '../lib/types';
 import { ApiError, getFreeDelivery, orderIdempotencyKey, refreshPaymentMeta, submitOrder, setToken } from '../lib/api';
 import { BD_PHONE_RE, getCartKey, useAbandonedCapture } from '../lib/abandoned';
+import { attributionFor } from '../lib/attribution';
 import { useCart, useCartHydrated, lineCeiling, type CartLine } from '../stores/cart';
 import { formatBDT } from '../lib/format';
 import {
@@ -392,6 +393,8 @@ export function CheckoutPage({
         quantity: l.quantity,
       })),
       funnel_url: typeof window !== 'undefined' ? window.location.href : undefined,
+      // Where the shopper came from (this visit's utm_* too): always sent.
+      ...attributionFor('shop'),
     };
   });
   useEffect(() => {
@@ -597,6 +600,9 @@ export function CheckoutPage({
         quantity:      l.quantity,
       })),
       funnel_url:     typeof window !== 'undefined' ? window.location.href : undefined,
+      // Where the shopper came from: the visit's utm_*, referrer host,
+      // landing path, first touch, Meta ids. `entry` + `ref_host` always.
+      ...attributionFor('shop'),
       // Abandoned Cart Recovery: read BEFORE markOrdered() rotates the key.
       cart_key:       getCartKey(),
       // Only sent when the box is ticked → guest checkout is unchanged otherwise.

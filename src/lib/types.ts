@@ -8,6 +8,8 @@
  * Keep these in sync whenever the Laravel API surface changes.
  */
 
+import type { AttributionFields } from './attribution';
+
 // ──────────────────────────────────────────────────────────────
 // Storefront metadata (GET /storefronts/{slug})
 // ──────────────────────────────────────────────────────────────
@@ -747,7 +749,9 @@ export type AbandonedCartInput = {
   utm_medium?: string;
   utm_campaign?: string;
   funnel_url?: string;
-};
+  /* + where the shopper came from (lib/attribution): `entry` and `ref_host`
+     always, the rest when known — the API's order "Origin". */
+} & AttributionFields;
 
 export type CreateOrderInput = {
   customer_name: string;
@@ -806,7 +810,9 @@ export type CreateOrderInput = {
    *  from the link, and refuses it (422 offer_ended / offer_phone_not_allowed /
    *  offer_cart_mixed) rather than ever placing it at the ordinary price. */
   offer_token?: string;
-};
+  /* + where the shopper came from (lib/attribution): `entry` and `ref_host`
+     always, the rest when known — the API's order "Origin". */
+} & AttributionFields;
 
 /** 'online' = full amount at the gateway; 'online_advance' = an advance at
  *  the gateway, the rest on delivery. */
