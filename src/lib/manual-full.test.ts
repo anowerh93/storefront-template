@@ -8,6 +8,7 @@ import {
   manualClaim,
   manualCheckPending,
   manualClaimError,
+  TRX_USED_ADVICE,
   manualFullOffer,
   manualWallets,
   normalizeTrx,
@@ -75,6 +76,29 @@ test('claim errors map to their field; anything else is not a claim error', () =
   assert.equal(manualClaimError('amount_changed'), null);
   assert.equal(manualClaimError('toString'), null);
   assert.equal(manualClaimError(undefined), null);
+});
+
+test('payment_trx_used shows the API\'s own words, and never sends the shopper to the last 4 digits', () => {
+  // The customer's own earlier order holds the ID (myapp #524): a new cart needs a new payment.
+  const own = manualClaimError('payment_trx_used', 'This Transaction ID is already on your earlier order.');
+  assert.deepEqual(own, {
+    field: 'trx',
+    text: `This Transaction ID is already on your earlier order. ${TRX_USED_ADVICE}`,
+  });
+  // Another order's ID: its own wording.
+  assert.equal(
+    manualClaimError('payment_trx_used', 'This Transaction ID was already used for an order.')?.text,
+    `This Transaction ID was already used for an order. ${TRX_USED_ADVICE}`,
+  );
+  // No usable message (an older backend, the generic fallback, junk): the fixed text.
+  const fixed = manualClaimError('payment_trx_used')?.text;
+  for (const said of [undefined, null, '', '   ', 'Sorry, your order could not be placed. Please try again in a minute.', 'Transaction ID '.repeat(20)]) {
+    assert.equal(manualClaimError('payment_trx_used', said)?.text, fixed);
+  }
+  assert.ok(!/last 4/i.test(fixed ?? ''), 'the fixed text no longer points to the last-4 field');
+  assert.ok(!/last 4/i.test(own?.text ?? ''));
+  // Other codes ignore the message: their wording stays ours.
+  assert.equal(manualClaimError('invalid_payment_trx', 'Anything about the Transaction ID')?.text, manualClaimError('invalid_payment_trx')?.text);
 });
 
 test('amount changed: never asks to pay again', () => {

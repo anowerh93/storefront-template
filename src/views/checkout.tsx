@@ -985,7 +985,7 @@ export function CheckoutPage({
           setSubmitting(false);
           return;
         }
-        const claimError = manualClaimError(e.code);
+        const claimError = manualClaimError(e.code, e.message);
         if (claimError) {
           setMfError(claimError);
           inflight.current = false;

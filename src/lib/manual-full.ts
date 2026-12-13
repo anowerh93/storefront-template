@@ -138,6 +138,15 @@ export function manualCheckPending(
 /** The order API's answers about the claim, and where each is said. */
 export type ManualClaimError = { field: 'trx' | 'last4' | 'claim'; text: string };
 
+/**
+ * Said after the API's own words on a 409 payment_trx_used. It never points
+ * to the last-4 field instead: since myapp #524 the same 409 also answers a
+ * customer whose EARLIER order holds this Transaction ID and who is placing
+ * another cart ("This Transaction ID is already on your earlier order.").
+ * Switching to the last 4 digits would let one payment back two orders.
+ */
+export const TRX_USED_ADVICE = 'Each order needs its own payment and its own Transaction ID.';
+
 export const MANUAL_CLAIM_ERRORS: Record<string, ManualClaimError> = {
   payment_claim_required: {
     field: 'claim',
@@ -153,13 +162,28 @@ export const MANUAL_CLAIM_ERRORS: Record<string, ManualClaimError> = {
   },
   payment_trx_used: {
     field: 'trx',
-    text: 'This Transaction ID was already used for an order. Please check it — or enter the last 4 digits of the number you paid from instead.',
+    text: `This Transaction ID was already used for an order. ${TRX_USED_ADVICE}`,
   },
 };
 
-/** The claim error for an order API code, or null for any other answer. */
-export function manualClaimError(code: string | null | undefined): ManualClaimError | null {
-  return (code && Object.prototype.hasOwnProperty.call(MANUAL_CLAIM_ERRORS, code) ? MANUAL_CLAIM_ERRORS[code] : null) ?? null;
+/** Longest server message shown as it is; anything longer is not a sentence for a shopper. */
+const SERVER_MESSAGE_MAX = 200;
+
+/**
+ * The claim error for an order API code, or null for any other answer.
+ * `serverMessage` = the API's `error.message`: for payment_trx_used it is
+ * shown first (the API words the two cases differently: another order's ID,
+ * or the customer's own earlier order), then TRX_USED_ADVICE. Without a
+ * usable message (an older backend) the fixed text stands.
+ */
+export function manualClaimError(code: string | null | undefined, serverMessage?: string | null): ManualClaimError | null {
+  const known = (code && Object.prototype.hasOwnProperty.call(MANUAL_CLAIM_ERRORS, code) ? MANUAL_CLAIM_ERRORS[code] : null) ?? null;
+  if (!known || code !== 'payment_trx_used') return known;
+
+  const said = typeof serverMessage === 'string' ? serverMessage.trim() : '';
+  if (said === '' || said.length > SERVER_MESSAGE_MAX || !said.toLowerCase().includes('transaction id')) return known;
+
+  return { field: known.field, text: `${said} ${TRX_USED_ADVICE}` };
 }
 
 /** The 409 the order API gives when the amount the shopper was shown is no longer the order's. */
