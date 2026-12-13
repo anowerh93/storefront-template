@@ -1,9 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { UseFormRegisterReturn } from 'react-hook-form';
-import { CreditCard, Truck, Wallet } from 'lucide-react';
+import { Check, Copy, CreditCard, Loader2, Truck, Wallet } from 'lucide-react';
 import type { CreateOrderInput, PaymentMethod, StorefrontMeta } from '../../lib/types';
 import { BD_DISTRICTS } from '../../lib/districts';
 import { formatBDT } from '../../lib/format';
+import { getPaymentQuote, type PaymentQuoteInput } from '../../lib/api';
+import {
+  MANUAL_CHECK_NOTE,
+  TRX_MAX_LENGTH,
+  amountChangedText,
+  asciiDigits,
+  manualClaim,
+  manualFullOffer,
+  manualWallets,
+  normalizeTrx,
+  type ManualClaimError,
+  type ManualFullOffer,
+} from '../../lib/manual-full';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { WhatsAppIcon } from '../layout/messenger-cta';
@@ -22,9 +35,12 @@ import { WhatsAppIcon } from '../layout/messenger-cta';
  *    "sender last-4" field. COD only — the caller hides it for the online
  *    methods, which collect their money at the gateway;
  *  - the payment-method picker: whichever of Cash on Delivery / Pay Online /
- *    Pay Advance Online the store offers (meta.payment_methods — COD is NOT
+ *    Pay Advance Online / Pay the full amount by bKash, Nagad or Rocket
+ *    (manual) the store offers (meta.payment_methods — COD is NOT
  *    guaranteed), plus the small helpers both forms need to keep the selected
- *    method valid and to send it.
+ *    method valid and to send it;
+ *  - the manual full-payment panel (ManualFullPaymentBox) and the server
+ *    quote it shows (useManualQuote) — see src/lib/manual-full.ts.
  *
  * The displayed amounts mirror the server rule (delivery charge + extra at/
  * over the threshold, on the SUBTOTAL) for display only — the authoritative
@@ -45,7 +61,7 @@ export function advanceAmountFor(advance: AdvanceRule, subtotal: number): number
 
 // ── Payment method ───────────────────────────────────────────────────────
 
-const KNOWN_PAYMENT_METHODS: readonly PaymentMethod[] = ['cod', 'online', 'online_advance'];
+const KNOWN_PAYMENT_METHODS: readonly PaymentMethod[] = ['cod', 'online', 'online_advance', 'manual_full'];
 
 export function isOnlineMethod(method: string | null | undefined): boolean {
   return method === 'online' || method === 'online_advance';
@@ -54,12 +70,20 @@ export function isOnlineMethod(method: string | null | undefined): boolean {
 /**
  * The methods this store offers, in the server's order. Values this build
  * doesn't know are dropped; a payload that predates the field (or carries
- * nothing usable) means the legacy COD-only store.
+ * nothing usable) means the legacy COD-only store. 'manual_full' counts only
+ * with its `manual_full` block (the wallet numbers) beside it — a missing
+ * block means "not offered" (manualFullOffer).
  */
-export function offeredPaymentMethods(meta: Pick<StorefrontMeta, 'payment_methods'> | null | undefined): PaymentMethod[] {
+export function offeredPaymentMethods(
+  meta: Pick<StorefrontMeta, 'payment_methods' | 'manual_full'> | null | undefined,
+): PaymentMethod[] {
   const raw = meta?.payment_methods;
   if (!Array.isArray(raw)) return ['cod'];
-  const known = raw.filter((m): m is PaymentMethod => (KNOWN_PAYMENT_METHODS as readonly string[]).includes(m));
+  const manual = manualFullOffer(meta) !== null;
+  const known = raw.filter(
+    (m): m is PaymentMethod =>
+      (KNOWN_PAYMENT_METHODS as readonly string[]).includes(m) && (m !== 'manual_full' || manual),
+  );
   return known.length ? known : ['cod'];
 }
 
@@ -94,7 +118,7 @@ export function onlineAdvanceAmountFor(
  * leave nothing, they stay and the server has the last word.
  */
 export function paymentMethodsForCart(
-  meta: Pick<StorefrontMeta, 'payment_methods' | 'online_advance'> | null | undefined,
+  meta: Pick<StorefrontMeta, 'payment_methods' | 'online_advance' | 'manual_full'> | null | undefined,
   subtotal: number,
   total?: number,
   exclude: PaymentMethod[] = [],
@@ -110,7 +134,7 @@ export function paymentMethodsForCart(
 }
 
 /** Does this store take Cash on Delivery at all? */
-export function codOffered(meta: Pick<StorefrontMeta, 'payment_methods'> | null | undefined): boolean {
+export function codOffered(meta: Pick<StorefrontMeta, 'payment_methods' | 'manual_full'> | null | undefined): boolean {
   return offeredPaymentMethods(meta).includes('cod');
 }
 
@@ -625,7 +649,9 @@ export function readPayWait(raw: string | null, page: string, now: number): PayW
   if (typeof u !== 'number' || !Number.isFinite(u) || p !== page || !Array.isArray(m)) return null;
   const left = u - now;
   if (!(left > 0 && left <= PAY_WAIT_MAX_S * 1000)) return null;
-  const methods = m.filter((x): x is PaymentMethod => x === 'cod' || x === 'online' || x === 'online_advance');
+  const methods = m.filter(
+    (x): x is PaymentMethod => x === 'cod' || x === 'online' || x === 'online_advance' || x === 'manual_full',
+  );
   return methods.length > 0 ? { until: u, methods, page } : null;
 }
 
@@ -1047,6 +1073,7 @@ const REFUSAL_NEXT_NAMES: Record<PaymentMethod, string> = {
   cod: 'Cash on Delivery',
   online: 'online payment',
   online_advance: 'an advance paid online',
+  manual_full: 'the full amount by bKash / Nagad / Rocket',
 };
 
 /**
@@ -1077,14 +1104,18 @@ export function paymentRefusalNotice(
       ? 'We could not start that payment. Please choose one of the payment options below and place your order again.'
       : 'We could not start that payment. Please press the order button again.';
   }
+  // An unoffered manual full payment is refused with 'online_unavailable'
+  // (the API's code for any method it does not take) — named as itself.
   const gone =
     refused === 'cod'
       ? 'Cash on Delivery is no longer available at this store.'
-      : code === 'advance_unavailable'
-        ? 'This order does not need an advance payment.'
-        : methodsNow.some(isOnlineMethod)
-          ? 'That online payment option is no longer available at this store.'
-          : 'Online payment is not available at this store right now.';
+      : refused === 'manual_full'
+        ? 'Paying the full amount by bKash / Nagad / Rocket is no longer available at this store.'
+        : code === 'advance_unavailable'
+          ? 'This order does not need an advance payment.'
+          : methodsNow.some(isOnlineMethod)
+            ? 'That online payment option is no longer available at this store.'
+            : 'Online payment is not available at this store right now.';
   const only = methodsNow[0];
   const next =
     methodsNow.length > 1
@@ -1131,6 +1162,12 @@ export function PaymentMethodPicker({
         text: "bKash, Nagad, Rocket or card — you'll be taken to a secure payment page.",
       };
     }
+    if (method === 'manual_full') {
+      return {
+        title: 'Pay full amount by bKash / Nagad / Rocket (manual)',
+        text: 'Send the whole amount to our number, then enter the Transaction ID. We confirm your order after checking the payment.',
+      };
+    }
     if (method === 'online_advance') {
       return {
         title: `Pay ${formatBDT(advanceAmount, { currency })} Advance Online`,
@@ -1147,7 +1184,13 @@ export function PaymentMethodPicker({
     };
   };
   const Icon = ({ method, className }: { method: PaymentMethod; className: string }) =>
-    method === 'cod' ? <Truck className={className} /> : <CreditCard className={className} />;
+    method === 'cod' ? (
+      <Truck className={className} />
+    ) : method === 'manual_full' ? (
+      <Wallet className={className} />
+    ) : (
+      <CreditCard className={className} />
+    );
 
   // One method → nothing to choose: a plain statement of how this store is paid.
   if (methods.length <= 1) {
@@ -1156,7 +1199,7 @@ export function PaymentMethodPicker({
     return (
       <div className="flex items-start gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4">
         <Icon method={only} className="mt-0.5 h-5 w-5 shrink-0 text-brand-700" />
-        <div>
+        <div className="min-w-0">
           <p className="text-sm font-semibold text-brand-900">{c.title}</p>
           <p className="text-xs text-brand-700">{c.text}</p>
         </div>
@@ -1184,9 +1227,9 @@ export function PaymentMethodPicker({
               onChange={() => onChange(method)}
               className="mt-1 h-4 w-4 shrink-0 border-slate-300 text-brand-600 focus:ring-brand-500"
             />
-            <span className="flex items-start gap-3">
+            <span className="flex min-w-0 items-start gap-3">
               <Icon method={method} className="mt-0.5 h-5 w-5 shrink-0 text-brand-700" />
-              <span>
+              <span className="min-w-0">
                 <span className="block text-sm font-semibold text-slate-900">{c.title}</span>
                 <span className="block text-xs text-slate-500">{c.text}</span>
               </span>
@@ -1369,6 +1412,322 @@ export function AdvancePaymentBox({
           এখনই না পাঠালেও সমস্যা নেই — ডিজিটগুলো দিয়ে রাখুন, টাকা পৌঁছালে আমরা মিলিয়ে অর্ডার কনফার্ম করে দেব।
         </p>
       </div>
+    </div>
+  );
+}
+
+// ── Manual full payment ('manual_full') ──────────────────────────────────
+// See src/lib/manual-full.ts for the rules. The panel shows the shop's
+// wallet numbers (verbatim), the SERVER's amount and nothing else as a
+// figure, and takes the shopper's claim: the Transaction ID, or the last 4
+// digits of the number they paid from.
+
+/**
+ * Where the server's quote stands for the cart as it is NOW:
+ *  - 'off'      the method is not selected — nothing is asked;
+ *  - 'loading'  asked (or about to be, after a short pause for a quantity
+ *               being stepped), no answer for THIS cart yet — no amount;
+ *  - 'ready'    the amount to send;
+ *  - 'error'    no usable answer — no amount, the panel offers a retry.
+ * The order button is held for anything but 'ready'.
+ */
+export type ManualQuoteState =
+  | { status: 'off' }
+  | { status: 'loading' }
+  | { status: 'ready'; amount: number }
+  | { status: 'error' };
+
+/** Pause before asking, so stepping a quantity 1 → 4 asks once, not four times. */
+const QUOTE_DEBOUNCE_MS = 350;
+
+/**
+ * The server's amount for `input` (the cart part of the order, exactly as
+ * the order POST will send it; null = do not ask). Asked again whenever it
+ * changes — items, variants, sizes, quantities, delivery area, offer link —
+ * and an answer is only ever shown for the cart it was given for: the moment
+ * the cart changes the state is 'loading' again, so a stale figure is never
+ * on screen. `replace` takes the amount a 409 amount_changed carries for the
+ * cart as it stands.
+ */
+export function useManualQuote(input: PaymentQuoteInput | null): {
+  quote: ManualQuoteState;
+  retry: () => void;
+  replace: (amount: number) => void;
+} {
+  const key = input ? JSON.stringify(input) : null;
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const [tick, setTick] = useState(0);
+  const [result, setResult] = useState<{ key: string; tick: number; state: ManualQuoteState } | null>(null);
+
+  useEffect(() => {
+    if (key === null) return;
+    const body = inputRef.current;
+    if (!body) return;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => {
+      getPaymentQuote(body, ctl.signal).then(
+        (q) => {
+          if (!ctl.signal.aborted) setResult({ key, tick, state: { status: 'ready', amount: q.amount } });
+        },
+        () => {
+          if (!ctl.signal.aborted) setResult({ key, tick, state: { status: 'error' } });
+        },
+      );
+    }, QUOTE_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      ctl.abort();
+    };
+  }, [key, tick]);
+
+  const quote: ManualQuoteState =
+    key === null
+      ? { status: 'off' }
+      : result !== null && result.key === key && result.tick === tick
+        ? result.state
+        : { status: 'loading' };
+
+  return {
+    quote,
+    retry: () => setTick((t) => t + 1),
+    replace: (amount: number) => {
+      if (key !== null && Number.isFinite(amount) && amount > 0) {
+        setResult({ key, tick, state: { status: 'ready', amount } });
+      }
+    },
+  };
+}
+
+/** Copy a wallet number — the string exactly as the shop saved it. */
+function CopyNumberButton({ number, label }: { number: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
+
+  async function copy() {
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(number);
+        ok = true;
+      }
+    } catch {
+      /* not allowed here (an in-app browser, plain http) — try the old way */
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = number;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '0';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        /* the number stays selectable by hand */
+      }
+    }
+    if (ok) setCopied(true);
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      aria-label={copied ? `${label} number copied` : `Copy ${label} number`}
+      className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
+    >
+      {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+      {copied ? 'Copied' : 'Copy'}
+    </button>
+  );
+}
+
+/**
+ * The panel under the picker while 'manual_full' is selected. Controlled:
+ * the form owns `trx` / `last4` (React state for the life of the form only —
+ * never stored, never in a tracking call or the abandoned-cart beacon).
+ *
+ * `error` = the order API's answer about the claim (manualClaimError), said
+ * at the field it is about. `amountChangedFrom` = the amount the shopper had
+ * been shown when the API answered 409 amount_changed: they may already have
+ * sent it, so the panel says the order can still be placed and the shop
+ * settles the difference — it never asks them to pay again.
+ */
+export function ManualFullPaymentBox({
+  idPrefix,
+  offer,
+  quote,
+  onRetryQuote,
+  currency,
+  trx,
+  onTrxChange,
+  last4,
+  onLast4Change,
+  error,
+  amountChangedFrom,
+}: {
+  idPrefix: string;
+  offer: ManualFullOffer;
+  quote: ManualQuoteState;
+  onRetryQuote: () => void;
+  currency: string;
+  trx: string;
+  onTrxChange: (v: string) => void;
+  last4: string;
+  onLast4Change: (v: string) => void;
+  error: ManualClaimError | null;
+  amountChangedFrom: number | null;
+}) {
+  const wallets = manualWallets(offer);
+  const [last4Open, setLast4Open] = useState(false);
+  // Once anything is in it — or the API is talking about it — it stays open.
+  const showLast4 = last4Open || last4 !== '' || error?.field === 'last4';
+  const claim = manualClaim({ trx, last4 });
+  const amount = quote.status === 'ready' ? formatBDT(quote.amount, { currency }) : null;
+  const trxId = `${idPrefix}-mf-trx`;
+  const last4Id = `${idPrefix}-mf-last4`;
+
+  return (
+    <div className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+      {amountChangedFrom !== null && (
+        <div role="alert" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {amountChangedText({ now: amount, sent: formatBDT(amountChangedFrom, { currency }) })}
+        </div>
+      )}
+
+      {/* The amount: the server's, or none at all. */}
+      <div aria-live="polite">
+        {quote.status === 'ready' ? (
+          <p className="flex items-start gap-2 text-sm font-bold text-emerald-900">
+            <Wallet className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="min-w-0">
+              Send the full amount: <span data-manual-amount className="whitespace-nowrap text-base">{amount}</span>
+            </span>
+          </p>
+        ) : quote.status === 'error' ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-rose-800">
+            <span className="min-w-0">We couldn’t get the amount to pay right now.</span>
+            <button
+              type="button"
+              onClick={onRetryQuote}
+              className="shrink-0 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+            >
+              Try again
+            </button>
+          </div>
+        ) : (
+          <p className="flex items-center gap-2 text-sm text-emerald-900">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+            Getting the amount to pay…
+          </p>
+        )}
+      </div>
+
+      <p className="mt-2 text-xs text-emerald-900">
+        Send {amount ? 'exactly this amount' : 'the full amount'} to one of these numbers:
+      </p>
+      <ul className="mt-1.5 space-y-1.5">
+        {wallets.map((w) => (
+          <li key={w.key} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-white px-3 py-2 ring-1 ring-emerald-100">
+            <span className="shrink-0 text-xs font-semibold text-slate-700">{w.label}</span>
+            {/* The number string straight from the API — never reformatted. */}
+            <span className="min-w-0 select-all break-all font-mono text-sm font-bold tracking-wide text-slate-900">{w.number}</span>
+            <CopyNumberButton number={w.number} label={w.label} />
+          </li>
+        ))}
+      </ul>
+      {offer.note && <p className="mt-2 whitespace-pre-line text-xs text-emerald-900">{offer.note}</p>}
+
+      <div className="mt-3">
+        <Label htmlFor={trxId} className="text-emerald-950">
+          Transaction ID <span className="font-normal text-emerald-800">(from the payment SMS or app)</span>
+        </Label>
+        <Input
+          id={trxId}
+          value={trx}
+          onChange={(e) => onTrxChange(e.target.value)}
+          // Shown tidied once the shopper leaves the field — never while the
+          // cursor is in it (a rewritten value would make it jump).
+          onBlur={() => {
+            const tidy = normalizeTrx(trx);
+            if (tidy !== trx) onTrxChange(tidy);
+          }}
+          maxLength={TRX_MAX_LENGTH}
+          placeholder="e.g. 9XZ0AB12CD"
+          autoComplete="off"
+          autoCapitalize="characters"
+          autoCorrect="off"
+          spellCheck={false}
+          enterKeyHint="done"
+          aria-invalid={error?.field === 'trx' || undefined}
+          aria-describedby={error?.field === 'trx' ? `${trxId}-err` : undefined}
+          className="mt-1.5 bg-white text-base uppercase placeholder:normal-case sm:text-sm"
+        />
+        {error?.field === 'trx' && (
+          <p id={`${trxId}-err`} role="alert" className="mt-1 text-xs text-rose-600">{error.text}</p>
+        )}
+      </div>
+
+      {showLast4 ? (
+        <div className="mt-3">
+          <Label htmlFor={last4Id} className="text-emerald-950">
+            Last 4 digits of the number you paid from
+          </Label>
+          {/* Cap 32, not 4 — same reason as the COD advance field: a pasted
+              full number keeps its real last 4 (the server takes them). */}
+          <Input
+            id={last4Id}
+            value={last4}
+            onChange={(e) => onLast4Change(e.target.value)}
+            onBlur={() => {
+              const tidy = asciiDigits(last4).trim();
+              if (tidy !== last4) onLast4Change(tidy);
+            }}
+            inputMode="numeric"
+            maxLength={32}
+            placeholder="e.g. 4671"
+            autoComplete="off"
+            autoFocus={last4Open && last4 === ''}
+            aria-invalid={error?.field === 'last4' || claim.last4Short || undefined}
+            aria-describedby={error?.field === 'last4' || claim.last4Short ? `${last4Id}-err` : undefined}
+            className="mt-1.5 bg-white text-base sm:text-sm"
+          />
+          {(error?.field === 'last4' || claim.last4Short) && (
+            <p id={`${last4Id}-err`} role="alert" className="mt-1 text-xs text-rose-600">
+              {error?.field === 'last4' ? error.text : 'Please enter at least 4 digits.'}
+            </p>
+          )}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setLast4Open(true)}
+          aria-expanded={false}
+          className="mt-2 text-left text-sm font-medium text-emerald-800 underline underline-offset-2 hover:text-emerald-900"
+        >
+          Can’t find it? Enter the last 4 digits of the number you paid from
+        </button>
+      )}
+
+      {error?.field === 'claim' ? (
+        <p role="alert" className="mt-2 text-xs text-rose-600">{error.text}</p>
+      ) : (
+        !claim.ready &&
+        !claim.last4Short && (
+          <p className="mt-2 text-xs text-emerald-900">
+            Enter the Transaction ID (or the last 4 digits) to place your order.
+          </p>
+        )
+      )}
+      <p className="mt-2 text-[11px] leading-relaxed text-emerald-800">{MANUAL_CHECK_NOTE}</p>
     </div>
   );
 }

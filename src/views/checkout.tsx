@@ -24,6 +24,7 @@ import {
   AdvancePaymentBox,
   DistrictThanaFields,
   ExpatWhatsAppField,
+  ManualFullPaymentBox,
   PaymentMethodPicker,
   advanceAmountFor,
   heldPauseFor,
@@ -48,6 +49,7 @@ import {
   refusalEndsWithCart,
   refusalsForNewCart,
   resolvePaymentMethod,
+  useManualQuote,
   usePayWait,
   withPaymentRefusal,
   type HeldPay,
@@ -56,6 +58,13 @@ import {
   type PlacedOrder,
 } from '../components/order/checkout-extras';
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
+import {
+  AMOUNT_CHANGED_CODE,
+  manualClaim,
+  manualClaimError,
+  manualFullOffer,
+  type ManualClaimError,
+} from '../lib/manual-full';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
@@ -217,6 +226,16 @@ export function CheckoutPage({
   // The order this page placed, as sent — what a later `duplicate` answer is
   // compared with.
   const placedAs = useRef<PlacedOrder | null>(null);
+  // 'manual_full' (lib/manual-full): the shopper's claim — the Transaction
+  // ID, or the last 4 digits of the number they paid from. Plain state for
+  // the life of the form: never stored, never in a beacon or a pixel. Then
+  // the order API's answer about it, said at its field, and — after a 409
+  // amount_changed — the amount the shopper had been shown (they may have
+  // sent it already: the panel never asks them to pay again).
+  const [mfTrx, setMfTrx] = useState('');
+  const [mfLast4, setMfLast4] = useState('');
+  const [mfError, setMfError] = useState<ManualClaimError | null>(null);
+  const [mfChangedFrom, setMfChangedFrom] = useState<number | null>(null);
 
   // Coming BACK from the gateway (shopper changed their mind, wants COD, or
   // the gateway page stalled) restores this page from bfcache with its React
@@ -353,6 +372,33 @@ export function CheckoutPage({
     payMethods,
     onlineAdvanceCoversOrder(liveMeta, advanceSubtotalLive, advanceSubtotalLive + shippingLive),
   );
+  // The cart part of the order, exactly as the order POST sends it — also the
+  // payment-quote body for 'manual_full'. The size choice is part of it: the
+  // order records "L", never the whole "M, L, XL" list.
+  const orderItems = lines.map((l) => ({
+    product_id:    l.product_id,
+    variant_index: l.variant_index,
+    ...(l.variant_choice?.size ? { variant: { size: l.variant_choice.size } } : {}),
+    quantity:      l.quantity,
+  }));
+  // 'manual_full': the shop's numbers, and the server's amount for THIS cart
+  // and delivery area — asked again on every change of either, and only
+  // while the method is selected. Above the early returns (hook count).
+  const manualOffer = payMethod === 'manual_full' ? manualFullOffer(liveMeta) : null;
+  const mfQuote = useManualQuote(
+    manualOffer && orderItems.length > 0
+      ? { items: orderItems, shipping_zone: form.watch('shipping_zone') || undefined }
+      : null,
+  );
+  const mfClaim = manualClaim({ trx: mfTrx, last4: mfLast4 });
+  // Leaving the method drops what was said about it (what was typed stays,
+  // for the life of the form, should the shopper come back to it).
+  useEffect(() => {
+    if (payMethod !== 'manual_full') {
+      setMfError(null);
+      setMfChangedFrom(null);
+    }
+  }, [payMethod]);
   const advancePolicy = payMethod === 'cod' ? liveMeta?.advance_payment ?? null : null;
   const advanceVisible = !!(advancePolicy && advanceAmountFor(advancePolicy, advanceSubtotalLive) > 0);
   // When the box leaves the screen (payment switch, or the subtotal drops back
@@ -538,6 +584,10 @@ export function CheckoutPage({
   const onlineAdvance = onlineAdvanceAmountFor(liveMeta, subtotal, total);
   const payNowAdvance = payMethod === 'online_advance' && onlineAdvance < total;
   const numItems = lines.reduce((n, l) => n + l.quantity, 0);
+  // 'manual_full' holds the button until the server's amount is on screen
+  // AND the shopper has given a Transaction ID or a last-4.
+  const mfAmount = mfQuote.quote.status === 'ready' ? mfQuote.quote.amount : null;
+  const manualBlocked = payMethod === 'manual_full' && (mfAmount === null || !mfClaim.ready);
 
   // While an order is being sent (`submitting` — it also spans the re-read of
   // the payment options after a refusal) the lines, the delivery area and the
@@ -574,6 +624,10 @@ export function CheckoutPage({
     // Locked by the API's "still checking your earlier payment" — the button
     // is disabled too; this is for a submit that does not come from it.
     if (waitLeft > 0) return;
+    // 'manual_full' without the server's amount or a claim — the button is
+    // held too (manualBlocked).
+    const manual = payMethod === 'manual_full';
+    if (manual && (mfAmount === null || !mfClaim.ready)) return;
     const input: CreateOrderInput = {
       customer_name:  values.customer_name,
       customer_phone: values.customer_phone,
@@ -586,19 +640,19 @@ export function CheckoutPage({
         : undefined,
       device_id:      deviceId() || undefined,
       device_hint:    deviceHint(),
-      // Only when the advance box was actually on screen (COD + policy).
-      advance_sender_last4: advance ? values.advance_sender_last4 || undefined : undefined,
+      // Only when the advance box was actually on screen (COD + policy) — or,
+      // for 'manual_full', the last-4 fallback of the shopper's claim.
+      advance_sender_last4: advance
+        ? values.advance_sender_last4 || undefined
+        : manual
+          ? mfClaim.advance_sender_last4
+          : undefined,
       shipping_zone:  values.shipping_zone || undefined,
       notes:          values.notes,
-      items: lines.map((l) => ({
-        product_id:    l.product_id,
-        variant_index: l.variant_index,
-        // The ONE size chosen on the PDP for a size-range row — the order
-        // records "L", never the whole "M, L, XL" list. Omitted when no
-        // choice exists (legacy line / no range), keeping the old payload.
-        ...(l.variant_choice?.size ? { variant: { size: l.variant_choice.size } } : {}),
-        quantity:      l.quantity,
-      })),
+      // The ONE size chosen on the PDP for a size-range row — the order
+      // records "L", never the whole "M, L, XL" list. Omitted when no choice
+      // exists (legacy line / no range), keeping the old payload.
+      items: orderItems,
       funnel_url:     typeof window !== 'undefined' ? window.location.href : undefined,
       // Where the shopper came from: the visit's utm_*, referrer host,
       // landing path, first touch, Meta ids. `entry` + `ref_host` always.
@@ -611,6 +665,14 @@ export function CheckoutPage({
       // pre-picker builds asked for it) — which a store that has switched
       // COD off rightly rejects.
       payment_method: payMethod,
+      // 'manual_full': the Transaction ID (when given) and the amount the
+      // shopper was shown — the server's own quote.
+      ...(manual
+        ? {
+            ...(mfClaim.payment_trx_id ? { payment_trx_id: mfClaim.payment_trx_id } : {}),
+            quoted_amount: mfAmount ?? undefined,
+          }
+        : {}),
     };
     // The order exactly as the form has it now. A payment link the shopper
     // stepped back from (PAY_PAUSE_BACK_LABEL) and then changed nothing about is
@@ -634,6 +696,7 @@ export function CheckoutPage({
     setSubmitting(true);
     setError(null);
     setPayNotice(null);
+    setMfError(null);
     // GA4 items for the dataLayer half of the tracking calls (GTM tenants).
     const ga4Items = lines.map((l) => ({
       item_id: l.product_id.toString(),
@@ -811,7 +874,13 @@ export function CheckoutPage({
       }
 
       const acctFlag = order.account_exists && !order.customer?.token ? '&account_exists=1' : '';
-      const dest = `/order/${order.order_number}?placed=1&phone=${last4}${acctFlag}`;
+      // A manual payment is a claim the shop has yet to check: the thank-you
+      // page says so ("We will confirm your order after checking the
+      // payment"), never "paid". The API says false when the shop's payment
+      // SMS already matched the order in this very request (and leaves the
+      // key out of a duplicate replay of such an order): no note then.
+      const checkFlag = order.payment_check_pending === true ? '&check=1' : '';
+      const dest = `/order/${order.order_number}?placed=1&phone=${last4}${acctFlag}${checkFlag}`;
       // duplicate:true = the 90s-dedup window (or the Idempotency-Key)
       // replayed an EXISTING order (bfcache back + resubmit, double-tap) —
       // firing purchase again would double-count.
@@ -894,6 +963,31 @@ export function CheckoutPage({
           setRefusals(refusalsNow);
           setPickedMethod(null);
           setPayNotice({ text: notice, code });
+          inflight.current = false;
+          setSubmitting(false);
+          return;
+        }
+      }
+      // 'manual_full': the amount the shopper was shown is no longer the
+      // order's (409 amount_changed). They may have sent it already — never
+      // ask them to pay again: show the new amount (the API's, or a fresh
+      // quote), say the shop settles the difference, keep what they typed and
+      // let them press again (that press sends the new amount). Or the API
+      // turned the claim down (Transaction ID used / malformed, no claim):
+      // said at its field, the rest of the form as it was.
+      if (manual && e instanceof ApiError) {
+        if (e.code === AMOUNT_CHANGED_CODE) {
+          const shown = mfAmount;
+          setMfChangedFrom((prev) => prev ?? shown);
+          if (typeof e.amount === 'number' && e.amount > 0) mfQuote.replace(e.amount);
+          else mfQuote.retry();
+          inflight.current = false;
+          setSubmitting(false);
+          return;
+        }
+        const claimError = manualClaimError(e.code, e.message);
+        if (claimError) {
+          setMfError(claimError);
           inflight.current = false;
           setSubmitting(false);
           return;
@@ -1141,6 +1235,30 @@ export function CheckoutPage({
                   disabled={submitting}
                 />
 
+                {manualOffer && (
+                  <div className="mt-4">
+                    <ManualFullPaymentBox
+                      idPrefix="co"
+                      offer={manualOffer}
+                      quote={mfQuote.quote}
+                      onRetryQuote={mfQuote.retry}
+                      currency={currency}
+                      trx={mfTrx}
+                      onTrxChange={(v) => {
+                        setMfTrx(v);
+                        if (mfError && mfError.field !== 'last4') setMfError(null);
+                      }}
+                      last4={mfLast4}
+                      onLast4Change={(v) => {
+                        setMfLast4(v);
+                        if (mfError && mfError.field !== 'trx') setMfError(null);
+                      }}
+                      error={mfError}
+                      amountChangedFrom={mfChangedFrom}
+                    />
+                  </div>
+                )}
+
                 {advance && (
                   <div className="mt-4">
                     <AdvancePaymentBox
@@ -1186,7 +1304,7 @@ export function CheckoutPage({
                   </>
                 ) : (
                   <>
-                    <Button ref={orderBtn} type="submit" variant="brand" size="lg" className="mt-4 w-full shadow-md" aria-describedby={waitLeft > 0 ? 'co-pay-wait' : undefined} disabled={submitting || lines.length === 0 || waitLeft > 0}>
+                    <Button ref={orderBtn} type="submit" variant="brand" size="lg" className="mt-4 w-full shadow-md" aria-describedby={waitLeft > 0 ? 'co-pay-wait' : undefined} disabled={submitting || lines.length === 0 || waitLeft > 0 || manualBlocked}>
                       {payOnline ? <CreditCard className="h-4 w-4" /> : <ShoppingCart className="h-4 w-4" />}
                       {submitting
                         ? (payOnline ? 'Starting payment…' : 'Placing order…')
@@ -1196,7 +1314,12 @@ export function CheckoutPage({
                             ? `Pay Advance — ${formatBDT(onlineAdvance, { currency })}`
                             : payOnline
                               ? `Pay Now — ${formatBDT(total, { currency })}`
-                              : `Place Order — ${formatBDT(total, { currency })}`}
+                              : payMethod === 'manual_full'
+                                // Only ever the server's figure for this method.
+                                ? mfAmount !== null
+                                  ? `Place Order — ${formatBDT(mfAmount, { currency })}`
+                                  : 'Place Order'
+                                : `Place Order — ${formatBDT(total, { currency })}`}
                     </Button>
                     {/* Why the button is locked (usePayWait) — also after a
                         reload, when the answer that locked it is gone. */}

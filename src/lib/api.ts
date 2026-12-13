@@ -47,6 +47,7 @@ import type {
   FunnelData,
   HomepageConfig,
   LoginCustomerInput,
+  OrderItemInput,
   OrderResponse,
   Paginated,
   ProductCard,
@@ -597,17 +598,80 @@ export async function submitOrder(input: CreateOrderInput, idempotencyKey?: stri
     // this cart is still being checked): they lock the order button for the
     // `retry_after` seconds that come with it (payWaitSeconds). Everything
     // else is shown as the server's message.
-    throw new ApiError(
+    const err = new ApiError(
       msg,
       res.status,
       typeof json?.error?.code === 'string' ? json.error.code : undefined,
       typeof json?.error?.retry_after === 'number' ? json.error.retry_after : undefined,
     );
+    // 409 amount_changed ('manual_full'): the amount the shopper must send
+    // NOW. In the error envelope like retry_after; a top-level copy is read
+    // too. Anything but a finite number is no amount at all.
+    const amount = json?.error?.amount ?? json?.amount;
+    if (typeof amount === 'number' && Number.isFinite(amount)) err.amount = amount;
+    throw err;
   }
   if (!json) {
     throw new Error('Sorry, your order could not be placed. Please try again in a minute.');
   }
   return (json.data ?? json) as OrderResponse;
+}
+
+/** The cart part of an order — exactly the fields the order POST sends. */
+export type PaymentQuoteInput = {
+  items: OrderItemInput[];
+  shipping_zone?: string;
+  offer_token?: string;
+};
+
+/** What the shopper must send for a 'manual_full' order, as the server prices it. */
+export type PaymentQuote = { amount: number; subtotal: number; delivery: number };
+
+/** How long a quote may take before the panel offers a retry. */
+const PAYMENT_QUOTE_TIMEOUT_MS = 10000;
+
+/**
+ * POST /payment-quote — the amount to send for a 'manual_full' order: the
+ * SAME cart fields the order POST carries, priced by the server (items,
+ * delivery, an offer link). The only figure the manual panel ever shows.
+ * Throws on anything but a 200 with a positive, finite `amount` — the panel
+ * then shows no amount, blocks the order button and offers a retry.
+ */
+export async function getPaymentQuote(input: PaymentQuoteInput, signal?: AbortSignal): Promise<PaymentQuote> {
+  const abort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = abort ? setTimeout(() => abort.abort(), PAYMENT_QUOTE_TIMEOUT_MS) : null;
+  const onOuterAbort = () => abort?.abort();
+  signal?.addEventListener('abort', onOuterAbort);
+  try {
+    const res = await fetch(buildUrl('/payment-quote'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(input),
+      cache: 'no-store',
+      signal: abort?.signal ?? signal,
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new ApiError(
+        `API /payment-quote failed: ${res.status}`,
+        res.status,
+        typeof json?.error?.code === 'string' ? json.error.code : undefined,
+      );
+    }
+    const data = json?.data ?? json;
+    const amount = data?.amount;
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+      throw new Error('payment-quote: no amount');
+    }
+    return {
+      amount,
+      subtotal: typeof data.subtotal === 'number' ? data.subtotal : NaN,
+      delivery: typeof data.delivery === 'number' ? data.delivery : NaN,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+    signal?.removeEventListener('abort', onOuterAbort);
+  }
 }
 
 /** How long the order forms wait for the re-read below before falling back
@@ -633,7 +697,7 @@ const PAYMENT_META_TIMEOUT_MS = 8000;
  */
 export async function refreshPaymentMeta(): Promise<Pick<
   StorefrontMeta,
-  'payment_methods' | 'online_advance' | 'advance_payment'
+  'payment_methods' | 'online_advance' | 'advance_payment' | 'manual_full'
 > | null> {
   const abort = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = abort ? setTimeout(() => abort.abort(), PAYMENT_META_TIMEOUT_MS) : null;
@@ -651,6 +715,8 @@ export async function refreshPaymentMeta(): Promise<Pick<
       payment_methods: data.payment_methods,
       online_advance: data.online_advance ?? null,
       advance_payment: data.advance_payment ?? null,
+      // Absent on an older API = not offered.
+      manual_full: data.manual_full ?? null,
     };
   } catch {
     return null;
@@ -941,6 +1007,8 @@ export class ApiError extends Error {
   fields?: Record<string, string[]>;
   /** A 404's forward (`redirect: { to, status }`), when the API sent one. */
   redirect?: { to: string; status: number };
+  /** 409 amount_changed: the amount to send now, when the API sent one. */
+  amount?: number;
   constructor(message: string, status: number, code?: string, retryAfter?: number, fields?: Record<string, string[]>) {
     super(message);
     this.name = 'ApiError';

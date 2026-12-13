@@ -105,6 +105,20 @@ export type StorefrontMeta = {
     threshold: number | null;
     extra_amount: number;
   } | null;
+  /**
+   * 'manual_full' — the shopper sends the WHOLE order amount to the shop's
+   * own bKash / Nagad / Rocket number and types the proof (Transaction ID, or
+   * the last 4 digits of the number they paid from). Non-null only when that
+   * method is offered (and only to builds that declare the
+   * `manual_full_payment` capability); absent on an older API = not offered.
+   * Only the numbers the shop saved are present — rendered VERBATIM, never
+   * reformatted. No amounts here: the amount to send comes from the
+   * payment-quote endpoint (lib/api getPaymentQuote), never from this build.
+   */
+  manual_full?: {
+    numbers: { bkash?: string; nagad?: string; rocket?: string };
+    note: string | null;
+  } | null;
   shipping: {
     enabled: boolean;
     free_shipping_threshold: number | null;
@@ -806,6 +820,14 @@ export type CreateOrderInput = {
   // the response carries `payment.redirect_url` to the gateway's hosted
   // checkout and `payment.amount` (what it will charge).
   payment_method?: PaymentMethod;
+  /** 'manual_full' only: the Transaction ID the shopper typed (trimmed,
+   *  Bengali digits → ASCII, upper-cased — the server is the judge). The
+   *  last-4 fallback rides in `advance_sender_last4`; at least one of the two
+   *  is sent. A claim the shop checks later, never proof of payment. */
+  payment_trx_id?: string;
+  /** 'manual_full' only: the amount the shopper was shown (the server's own
+   *  quote) — the API answers 409 amount_changed when it no longer matches. */
+  quoted_amount?: number;
   /** A private offer link's token (views/offer.tsx): the API prices the order
    *  from the link, and refuses it (422 offer_ended / offer_phone_not_allowed /
    *  offer_cart_mixed) rather than ever placing it at the ordinary price. */
@@ -815,8 +837,9 @@ export type CreateOrderInput = {
 } & AttributionFields;
 
 /** 'online' = full amount at the gateway; 'online_advance' = an advance at
- *  the gateway, the rest on delivery. */
-export type PaymentMethod = 'cod' | 'online' | 'online_advance';
+ *  the gateway, the rest on delivery; 'manual_full' = the full amount sent by
+ *  hand to the shop's bKash / Nagad / Rocket number, checked by the shop. */
+export type PaymentMethod = 'cod' | 'online' | 'online_advance' | 'manual_full';
 
 export type OrderResponse = {
   order_number: string;
@@ -838,6 +861,10 @@ export type OrderResponse = {
       browser + server + GTM-tag fires into one. On BOTH the create response
       and the GET lookups, so the order-status page always has it. */
   meta_event_id?: string | null;
+  /** From POST /orders, 'manual_full' only: the shop has yet to check the
+   *  payment the shopper says they sent — the thank-you page says "We will
+   *  confirm your order after checking the payment", never "paid". */
+  payment_check_pending?: boolean;
   /** From GET /orders — server truth: some browser already pushed (or, for
       COD, the checkout owns) this order's GA4 purchase. The order-status
       fallback push is gated on this being false, then consumes it via

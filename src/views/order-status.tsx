@@ -31,6 +31,7 @@ import {
   takePayCartNote,
 } from '../components/order/checkout-extras';
 import { formatBDT } from '../lib/format';
+import { MANUAL_CHECK_NOTE, manualCheckPending } from '../lib/manual-full';
 import { NotFoundPage } from './not-found';
 import type { Category, OrderResponse, StorefrontMeta } from '../lib/types';
 
@@ -149,6 +150,7 @@ export function OrderStatusPage({
   phone,
   placed,
   accountExists,
+  paymentCheck = false,
   meta,
   categories = [],
 }: {
@@ -158,6 +160,9 @@ export function OrderStatusPage({
   /** Set when the customer ticked "Create an account?" but the phone already
    *  had one — show a subtle "log in to track all your orders" nudge. */
   accountExists?: boolean;
+  /** The order was placed with 'manual_full' (?check=1): the shopper says
+   *  they sent the money and the shop has yet to check it. */
+  paymentCheck?: boolean;
   meta: StorefrontMeta | null;
   /** Feeds the header's category menus. */
   categories?: Category[];
@@ -787,6 +792,20 @@ export function OrderStatusPage({
                   : '.'}{' '}
                 If you did pay online, it will show here once it is confirmed — or contact the store with your order number.
               </p>
+            </div>
+          ) : placed && manualCheckPending(order, paymentCheck) ? (
+            // A manual bKash / Nagad / Rocket payment is the shopper's claim
+            // until the shop has checked it: received, never "paid".
+            <div className="flex items-center gap-4 rounded-2xl bg-white ring-1 ring-slate-200 p-5 sm:p-6 shadow-sm">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-amber-400 text-white">
+                <Clock className="h-6 w-6" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">Order received</h1>
+                <p data-payment-check className="mt-0.5 text-sm text-slate-500">
+                  Thank you. {MANUAL_CHECK_NOTE}
+                </p>
+              </div>
             </div>
           ) : placed ? (
             <div className="flex items-center gap-4 rounded-2xl bg-white ring-1 ring-slate-200 p-5 sm:p-6 shadow-sm">

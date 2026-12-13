@@ -45,6 +45,9 @@ export function paymentMethodLabel(
 ): string {
   const method = order.payment_method;
   if (method === 'online') return 'Online Payment';
+  // Sent by hand to the shop's wallet number — checked by the shop, so the
+  // label names how it was sent and claims nothing about it having arrived.
+  if (method === 'manual_full') return 'Full amount by bKash / Nagad / Rocket (manual)';
   if (method === 'online_advance') {
     const inFull =
       order.payment_status === 'paid' ||
