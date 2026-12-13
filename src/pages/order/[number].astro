@@ -29,6 +29,10 @@ const placed = Astro.url.searchParams.get('placed') === '1';
 // Set when checkout's "Create an account?" hit a phone that already has one
 // (the order still succeeded) — the success screen nudges them to log in.
 const accountExists = Astro.url.searchParams.get('account_exists') === '1';
+// Set by the order forms for a 'manual_full' order (the shopper says they
+// sent the money; the shop has yet to check it): the success screen says "We
+// will confirm your order after checking the payment", never "paid".
+const paymentCheck = Astro.url.searchParams.get('check') === '1';
 
 // Gated: a plan-gated tenant (402) renders Base's ShopClosed — the order
 // lookup API is behind the same gate, so the timeline couldn't load anyway.
@@ -50,6 +54,7 @@ const meta = gate.meta;
     phone={phone}
     placed={placed}
     accountExists={accountExists}
+    paymentCheck={paymentCheck}
     meta={meta}
   />
 </Base>

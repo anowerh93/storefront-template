@@ -33,6 +33,7 @@ import {
   AdvancePaymentBox,
   DistrictThanaFields,
   ExpatWhatsAppField,
+  ManualFullPaymentBox,
   PaymentMethodPicker,
   advanceAmountFor,
   heldPauseFor,
@@ -58,6 +59,7 @@ import {
   refusalEndsWithCart,
   refusalsForNewCart,
   resolvePaymentMethod,
+  useManualQuote,
   usePayWait,
   withPaymentRefusal,
   type HeldPay,
@@ -68,6 +70,13 @@ import {
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
 import { offerRefusalText, withoutOfferToken } from '../lib/offer';
+import {
+  AMOUNT_CHANGED_CODE,
+  manualClaim,
+  manualClaimError,
+  manualFullOffer,
+  type ManualClaimError,
+} from '../lib/manual-full';
 
 /**
  * Ad funnel landing page (/{slug}). Renders the tenant's block config in
@@ -1037,6 +1046,14 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   const steppedBack = useRef(false);
   const heldPay = useRef<HeldPay | null>(null);
   const placedAs = useRef<PlacedOrder | null>(null);
+  // 'manual_full' (lib/manual-full): the shopper's claim, the API's answer
+  // about it, and the amount shown before a 409 amount_changed. Plain state
+  // for the life of the form — never stored, never in a beacon or a pixel.
+  // Same contract as checkout.tsx.
+  const [mfTrx, setMfTrx] = useState('');
+  const [mfLast4, setMfLast4] = useState('');
+  const [mfError, setMfError] = useState<ManualClaimError | null>(null);
+  const [mfChangedFrom, setMfChangedFrom] = useState<number | null>(null);
 
   const zones = meta.shipping?.zones ?? [];
   const requireZone = !!(meta.shipping?.enabled && zones.length > 0);
@@ -1107,6 +1124,36 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   const waitLeft = payWait.leftFor(payMethod);
   const onlineAdvance = onlineAdvanceAmountFor(liveMeta, subtotal, total);
   const payNowAdvance = payMethod === 'online_advance' && onlineAdvance < total;
+  // The funnel's one line, exactly as the order POST sends it — also the
+  // payment-quote body for 'manual_full'.
+  const orderItems = [{
+    product_id: product.id,
+    variant_index: variant ? variant.index : null,
+    ...(sizeChoice ? { variant: { size: sizeChoice } } : {}),
+    quantity: qty,
+  }];
+  // 'manual_full': the shop's numbers and the server's amount for THIS pack,
+  // size, quantity, delivery area (and offer link) — asked again on every
+  // change, only while the method is selected. Same contract as checkout.tsx.
+  const manualOffer = payMethod === 'manual_full' ? manualFullOffer(liveMeta) : null;
+  const mfQuote = useManualQuote(
+    manualOffer
+      ? {
+          items: orderItems,
+          shipping_zone: selectedZone || undefined,
+          ...(offerToken ? { offer_token: offerToken } : {}),
+        }
+      : null,
+  );
+  const mfClaim = manualClaim({ trx: mfTrx, last4: mfLast4 });
+  const mfAmount = mfQuote.quote.status === 'ready' ? mfQuote.quote.amount : null;
+  const manualBlocked = payMethod === 'manual_full' && (mfAmount === null || !mfClaim.ready);
+  useEffect(() => {
+    if (payMethod !== 'manual_full') {
+      setMfError(null);
+      setMfChangedFrom(null);
+    }
+  }, [payMethod]);
   // The builder's stock heading promises Cash on Delivery; on a store that
   // does not offer it that stock text is dropped (the tenant's own wording
   // is kept as written).
@@ -1224,6 +1271,9 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
     if (sizeMissing) return; // the button is disabled — belt and braces
     if (inflight.current) return;
     if (waitLeft > 0) return; // locked — see usePayWait
+    // 'manual_full' without the server's amount or a claim — held (manualBlocked).
+    const manual = payMethod === 'manual_full';
+    if (manual && (mfAmount === null || !mfClaim.ready)) return;
     const input: CreateOrderInput = {
       customer_name:  values.customer_name,
       customer_phone: values.customer_phone,
@@ -1235,18 +1285,19 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
         : undefined,
       device_id:      deviceId() || undefined,
       device_hint:    deviceHint(),
-      advance_sender_last4: advance ? values.advance_sender_last4 || undefined : undefined,
+      // The COD advance box's last-4 — or, for 'manual_full', the last-4
+      // fallback of the shopper's claim.
+      advance_sender_last4: advance
+        ? values.advance_sender_last4 || undefined
+        : manual
+          ? mfClaim.advance_sender_last4
+          : undefined,
       shipping_zone:  values.shipping_zone || undefined,
       notes:          values.notes,
       // Funnels are single-product by design — a 1-element items[] cart.
       // `variant.size` = the ONE size chosen for a size-range row, so the
       // order records "L", never the whole "M, L, XL" list.
-      items: [{
-        product_id: product.id,
-        variant_index: variant ? variant.index : null,
-        ...(sizeChoice ? { variant: { size: sizeChoice } } : {}),
-        quantity: qty,
-      }],
+      items: orderItems,
       // Where the shopper came from: the visit's utm_* (the ad's, also when
       // it landed on another page first), referrer host, landing path (an
       // offer link's as "/offer"), first touch, Meta ids. `entry` + `ref_host`
@@ -1259,6 +1310,14 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
       // ALWAYS explicit — an omitted method means "COD" to the server, which
       // a store that has switched COD off rightly rejects.
       payment_method: payMethod,
+      // 'manual_full': the Transaction ID (when given) and the amount the
+      // shopper was shown — the server's own quote.
+      ...(manual
+        ? {
+            ...(mfClaim.payment_trx_id ? { payment_trx_id: mfClaim.payment_trx_id } : {}),
+            quoted_amount: mfAmount ?? undefined,
+          }
+        : {}),
     };
     // A payment link the shopper stepped back from and then changed nothing
     // about is offered again as it is — no request, never a second order
@@ -1280,6 +1339,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
     setSubmitting(true);
     setError(null);
     setPayNotice(null);
+    setMfError(null);
     // GA4 item for the dataLayer half of the tracking calls (GTM tenants) —
     // funnels are single-product by design.
     const ga4Items = [{ item_id: product.id.toString(), item_name: product.name, price: unitPrice, quantity: qty }];
@@ -1401,7 +1461,10 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
         return;
       }
 
-      const dest = `/order/${orderRes.order_number}?placed=1&phone=${last4}`;
+      // A manual payment is a claim the shop has yet to check: the thank-you
+      // page says so, never "paid" (same as checkout.tsx).
+      const checkFlag = manual || orderRes.payment_check_pending === true ? '&check=1' : '';
+      const dest = `/order/${orderRes.order_number}?placed=1&phone=${last4}${checkFlag}`;
       // duplicate:true = the dedup window / Idempotency-Key replayed an
       // existing order — don't double-count the purchase.
       if (orderRes.duplicate) {
@@ -1471,6 +1534,27 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
         inflight.current = false;
         setSubmitting(false);
         return;
+      }
+      // 'manual_full': 409 amount_changed (the shopper may have sent the old
+      // amount already — never ask them to pay again) or the claim turned
+      // down — same handling as checkout.tsx.
+      if (manual && e instanceof ApiError) {
+        if (e.code === AMOUNT_CHANGED_CODE) {
+          const shown = mfAmount;
+          setMfChangedFrom((prev) => prev ?? shown);
+          if (typeof e.amount === 'number' && e.amount > 0) mfQuote.replace(e.amount);
+          else mfQuote.retry();
+          inflight.current = false;
+          setSubmitting(false);
+          return;
+        }
+        const claimError = manualClaimError(e.code);
+        if (claimError) {
+          setMfError(claimError);
+          inflight.current = false;
+          setSubmitting(false);
+          return;
+        }
       }
       // On the offer page the API's offer refusals are shown in Bangla, by
       // code (the API's own messages stay English).
@@ -1666,6 +1750,28 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
           />
         )}
 
+        {manualOffer && (
+          <ManualFullPaymentBox
+            idPrefix="f"
+            offer={manualOffer}
+            quote={mfQuote.quote}
+            onRetryQuote={mfQuote.retry}
+            currency={product.currency}
+            trx={mfTrx}
+            onTrxChange={(v) => {
+              setMfTrx(v);
+              if (mfError && mfError.field !== 'last4') setMfError(null);
+            }}
+            last4={mfLast4}
+            onLast4Change={(v) => {
+              setMfLast4(v);
+              if (mfError && mfError.field !== 'trx') setMfError(null);
+            }}
+            error={mfError}
+            amountChangedFrom={mfChangedFrom}
+          />
+        )}
+
         {advance && (
           <AdvancePaymentBox
             idPrefix="f"
@@ -1718,7 +1824,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
           </>
         ) : (
           <>
-            <Button ref={orderBtn} type="submit" variant="brand" size="lg" className={`w-full shadow-md${(btn.bg || btn.text) ? ' hover:opacity-90' : ''}`} style={ctaStyle(btn)} aria-describedby={inStock && waitLeft > 0 ? 'f-pay-wait' : undefined} disabled={!inStock || submitting || sizeMissing || waitLeft > 0}>
+            <Button ref={orderBtn} type="submit" variant="brand" size="lg" className={`w-full shadow-md${(btn.bg || btn.text) ? ' hover:opacity-90' : ''}`} style={ctaStyle(btn)} aria-describedby={inStock && waitLeft > 0 ? 'f-pay-wait' : undefined} disabled={!inStock || submitting || sizeMissing || waitLeft > 0 || manualBlocked}>
               {payOnline ? <CreditCard className="h-4 w-4" /> : <ShoppingBag className="h-4 w-4" />}
               {submitting
                 ? (payOnline ? 'Starting payment…' : 'Placing order…')
