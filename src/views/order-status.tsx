@@ -31,7 +31,7 @@ import {
   takePayCartNote,
 } from '../components/order/checkout-extras';
 import { formatBDT } from '../lib/format';
-import { MANUAL_CHECK_NOTE } from '../lib/manual-full';
+import { MANUAL_CHECK_NOTE, manualCheckPending } from '../lib/manual-full';
 import { NotFoundPage } from './not-found';
 import type { Category, OrderResponse, StorefrontMeta } from '../lib/types';
 
@@ -793,7 +793,7 @@ export function OrderStatusPage({
                 If you did pay online, it will show here once it is confirmed — or contact the store with your order number.
               </p>
             </div>
-          ) : placed && (paymentCheck || order.payment_method === 'manual_full') ? (
+          ) : placed && manualCheckPending(order, paymentCheck) ? (
             // A manual bKash / Nagad / Rocket payment is the shopper's claim
             // until the shop has checked it: received, never "paid".
             <div className="flex items-center gap-4 rounded-2xl bg-white ring-1 ring-slate-200 p-5 sm:p-6 shadow-sm">

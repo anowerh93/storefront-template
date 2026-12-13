@@ -15,7 +15,7 @@
  *
  * Pure (no React, no DOM), so `npm test` covers it (manual-full.test.ts).
  */
-import type { StorefrontMeta } from './types';
+import type { OrderResponse, StorefrontMeta } from './types';
 
 /** The capability a build declares (public/storefront-capabilities.json) so
  *  the API offers it this method. */
@@ -113,6 +113,27 @@ export function manualClaim(o: { trx: string; last4: string }): {
 
 /** Said on the thank-you page and in the panel: the shop checks first. */
 export const MANUAL_CHECK_NOTE = 'We will confirm your order after checking the payment.';
+
+/**
+ * Is a just-placed order's manual full payment still to be checked by the
+ * shop? `flagged` = the order form's ?check=1 (the create answer's
+ * payment_check_pending). The order data has the last word: a 'manual_full'
+ * order whose recorded wallet money (`advance_paid_amount`) covers its total
+ * has been matched — the API's own rule — and gets no "after checking" note.
+ * A 'manual_full' order without the flag (a reload, a lost query) still owes
+ * the note while that money falls short.
+ */
+export function manualCheckPending(
+  order: Pick<OrderResponse, 'payment_method' | 'advance_paid_amount' | 'total'>,
+  flagged: boolean,
+): boolean {
+  const manual = order.payment_method === 'manual_full';
+  const settled =
+    manual &&
+    typeof order.advance_paid_amount === 'number' &&
+    Math.round(order.advance_paid_amount * 100) >= Math.round(order.total * 100);
+  return !settled && (flagged || manual);
+}
 
 /** The order API's answers about the claim, and where each is said. */
 export type ManualClaimError = { field: 'trx' | 'last4' | 'claim'; text: string };

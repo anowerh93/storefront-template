@@ -1104,14 +1104,18 @@ export function paymentRefusalNotice(
       ? 'We could not start that payment. Please choose one of the payment options below and place your order again.'
       : 'We could not start that payment. Please press the order button again.';
   }
+  // An unoffered manual full payment is refused with 'online_unavailable'
+  // (the API's code for any method it does not take) — named as itself.
   const gone =
     refused === 'cod'
       ? 'Cash on Delivery is no longer available at this store.'
-      : code === 'advance_unavailable'
-        ? 'This order does not need an advance payment.'
-        : methodsNow.some(isOnlineMethod)
-          ? 'That online payment option is no longer available at this store.'
-          : 'Online payment is not available at this store right now.';
+      : refused === 'manual_full'
+        ? 'Paying the full amount by bKash / Nagad / Rocket is no longer available at this store.'
+        : code === 'advance_unavailable'
+          ? 'This order does not need an advance payment.'
+          : methodsNow.some(isOnlineMethod)
+            ? 'That online payment option is no longer available at this store.'
+            : 'Online payment is not available at this store right now.';
   const only = methodsNow[0];
   const next =
     methodsNow.length > 1

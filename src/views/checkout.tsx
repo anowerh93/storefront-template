@@ -876,8 +876,10 @@ export function CheckoutPage({
       const acctFlag = order.account_exists && !order.customer?.token ? '&account_exists=1' : '';
       // A manual payment is a claim the shop has yet to check: the thank-you
       // page says so ("We will confirm your order after checking the
-      // payment"), never "paid".
-      const checkFlag = manual || order.payment_check_pending === true ? '&check=1' : '';
+      // payment"), never "paid". The API says false when the shop's payment
+      // SMS already matched the order in this very request (and leaves the
+      // key out of a duplicate replay of such an order): no note then.
+      const checkFlag = order.payment_check_pending === true ? '&check=1' : '';
       const dest = `/order/${order.order_number}?placed=1&phone=${last4}${acctFlag}${checkFlag}`;
       // duplicate:true = the 90s-dedup window (or the Idempotency-Key)
       // replayed an EXISTING order (bfcache back + resubmit, double-tap) —

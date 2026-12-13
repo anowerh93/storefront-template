@@ -1462,8 +1462,9 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
       }
 
       // A manual payment is a claim the shop has yet to check: the thank-you
-      // page says so, never "paid" (same as checkout.tsx).
-      const checkFlag = manual || orderRes.payment_check_pending === true ? '&check=1' : '';
+      // page says so, never "paid" — unless the API says the shop's payment
+      // SMS already matched it (same as checkout.tsx).
+      const checkFlag = orderRes.payment_check_pending === true ? '&check=1' : '';
       const dest = `/order/${orderRes.order_number}?placed=1&phone=${last4}${checkFlag}`;
       // duplicate:true = the dedup window / Idempotency-Key replayed an
       // existing order — don't double-count the purchase.

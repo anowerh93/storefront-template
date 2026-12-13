@@ -6,6 +6,7 @@ import {
   amountChangedText,
   asciiDigits,
   manualClaim,
+  manualCheckPending,
   manualClaimError,
   manualFullOffer,
   manualWallets,
@@ -82,4 +83,19 @@ test('amount changed: never asks to pay again', () => {
   assert.match(t, /If you already sent Tk 1,200, you can still place the order/);
   assert.doesNotMatch(t, /pay again|send again/i);
   assert.match(amountChangedText({ now: null, sent: 'Tk 1,200' }), /has changed/);
+});
+
+test('thank-you note: only while the wallet money falls short of the total', () => {
+  const o = (method: string | null, paid: number | undefined, total = 1260) =>
+    ({ payment_method: method, advance_paid_amount: paid, total }) as never;
+  assert.equal(manualCheckPending(o('manual_full', 0), true), true);
+  // The SMS matched in the same request: create said false (no flag), lookup shows the money.
+  assert.equal(manualCheckPending(o('manual_full', 1260), false), false);
+  assert.equal(manualCheckPending(o('manual_full', 1260), true), false);
+  // No flag (reload / lost query), still short: the note stays.
+  assert.equal(manualCheckPending(o('manual_full', 0), false), true);
+  assert.equal(manualCheckPending(o('manual_full', undefined), false), true);
+  // Other methods: only the explicit flag.
+  assert.equal(manualCheckPending(o('cod', 0), false), false);
+  assert.equal(manualCheckPending(o('cod', 0), true), true);
 });
