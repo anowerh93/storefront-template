@@ -3,6 +3,7 @@ import { Loader2, Minus, Plus, ShoppingBag, ShoppingCart, Trash2 } from 'lucide-
 import { useCart, cartSubtotal, useCartHydrated, lineCeiling } from '../stores/cart';
 import { pixel } from '../lib/pixel';
 import { formatBDT } from '../lib/format';
+import { belowMinimumText, hasPriceTable, minimumQty, minimumText, piecesOf, priceCart, qpLang, quantityTableText } from '../lib/quantity-pricing';
 import { Header } from '../components/layout/header';
 import { Footer } from '../components/layout/footer';
 import { Button } from '../components/ui/button';
@@ -40,7 +41,16 @@ export function CartPage({ meta, categories = [] }: { meta: StorefrontMeta | nul
   if (!meta) return <NotFoundPage />;
 
   const currency = meta.currency;
-  const subtotal = cartSubtotal(items);
+  // Each line's total and the subtotal: a product with a price table is priced
+  // on all its pieces together (lib/quantity-pricing), every other line as
+  // unit price × quantity. Below a product's minimum the checkout is held.
+  const priced = priceCart(items);
+  const subtotal = priced.subtotal;
+  const belowMin = priced.belowMin.map((b) => {
+    const line = items.find((l) => l.product_id === b.product_id);
+    const name = line?.name ?? '';
+    return { ...b, text: belowMinimumText(name, b.min, b.have, qpLang(name, meta.name)) };
+  });
 
   return (
     <>
@@ -68,7 +78,16 @@ export function CartPage({ meta, categories = [] }: { meta: StorefrontMeta | nul
           <div className="grid gap-6 lg:grid-cols-[1fr_320px] items-start">
             {/* Lines */}
             <ul className="space-y-3">
-              {items.map((l) => (
+              {items.map((l, i) => {
+                const qp = l.quantity_pricing ?? null;
+                const lang = qpLang(l.name, meta.name);
+                const tableText = quantityTableText(qp, lang, currency);
+                const minText = minimumText(qp, lang);
+                // A product's pieces may not drop under its minimum by a
+                // stepper (removing a line is still allowed — the checkout
+                // then says what is missing).
+                const atFloor = qp ? piecesOf(items, l.product_id) - 1 < minimumQty(qp) : false;
+                return (
                 <li
                   key={`${l.product_id}:${l.variant_index ?? '-'}:${l.variant_choice?.size ?? '-'}`}
                   className="flex items-start gap-4 rounded-2xl bg-white p-4 ring-1 ring-slate-200"
@@ -84,14 +103,24 @@ export function CartPage({ meta, categories = [] }: { meta: StorefrontMeta | nul
                       {l.name}
                     </a>
                     {l.variant_label && <p className="mt-0.5 text-xs text-slate-500">{l.variant_label}</p>}
-                    <p className="mt-0.5 text-sm font-semibold text-rose-600">{formatBDT(l.unit_price, { currency })}</p>
+                    {hasPriceTable(qp) ? (
+                      <div data-quantity-pricing className="mt-0.5 text-xs text-slate-600">
+                        {tableText && <p className="font-semibold text-rose-600">{tableText}</p>}
+                        {minText && <p>{minText}</p>}
+                      </div>
+                    ) : (
+                      <>
+                        <p className="mt-0.5 text-sm font-semibold text-rose-600">{formatBDT(l.unit_price, { currency })}</p>
+                        {minText && <p data-quantity-pricing className="mt-0.5 text-xs text-slate-600">{minText}</p>}
+                      </>
+                    )}
 
                     <div className="mt-2 flex items-center gap-3">
                       <div className="flex items-center overflow-hidden rounded-lg border border-slate-300">
                         <button
                           type="button"
                           onClick={() => setQty(l.product_id, l.variant_index, l.quantity - 1, l.variant_choice)}
-                          disabled={l.quantity <= 1}
+                          disabled={l.quantity <= 1 || atFloor}
                           aria-label="Decrease quantity"
                           className="px-2 py-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
                         >
@@ -119,10 +148,11 @@ export function CartPage({ meta, categories = [] }: { meta: StorefrontMeta | nul
                   </div>
 
                   <div className="shrink-0 text-right font-bold text-slate-900">
-                    {formatBDT(l.unit_price * l.quantity, { currency })}
+                    {formatBDT(priced.lineTotals[i], { currency })}
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
 
             {/* Summary */}
@@ -133,11 +163,22 @@ export function CartPage({ meta, categories = [] }: { meta: StorefrontMeta | nul
                 <span className="font-semibold text-slate-900">{formatBDT(subtotal, { currency })}</span>
               </div>
               <p className="mb-4 text-xs text-slate-500">Shipping is calculated at checkout.</p>
-              <a href="/checkout" className="block">
-                <Button variant="brand" size="lg" className="w-full">
+              {belowMin.length > 0 && (
+                <div role="alert" data-below-minimum className="mb-4 space-y-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  {belowMin.map((b) => <p key={b.product_id}>{b.text}</p>)}
+                </div>
+              )}
+              {belowMin.length > 0 ? (
+                <Button variant="brand" size="lg" className="w-full" disabled>
                   <ShoppingCart className="h-4 w-4" /> Proceed to Checkout
                 </Button>
-              </a>
+              ) : (
+                <a href="/checkout" className="block">
+                  <Button variant="brand" size="lg" className="w-full">
+                    <ShoppingCart className="h-4 w-4" /> Proceed to Checkout
+                  </Button>
+                </a>
+              )}
               <a href="/products" className="mt-3 block text-center text-sm font-medium text-slate-500 hover:text-brand-600">
                 Continue shopping
               </a>

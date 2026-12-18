@@ -515,6 +515,10 @@ export type ProductDetail = ProductCard & {
   /** Free delivery, the product's own or one of its categories' ('all' /
    *  'inside_city'); null/absent = the ordinary charge (lib/free-delivery). */
   free_delivery?: 'all' | 'inside_city' | null;
+  /** Price by quantity: the product's price table and minimum order (read it
+   *  through lib/quantity-pricing readQuantityPricing). null / absent = none,
+   *  and the product is priced exactly as before. */
+  quantity_pricing?: unknown;
   reviews: {
     /** Approved reviews in all, and their average — true aggregates, not the
      *  length of `items` (which is only the reviews the API chose to send). */
@@ -640,6 +644,8 @@ export type FunnelProduct = {
   stock_badge?: string | null;
   /** Free delivery ('all' / 'inside_city'); null/absent = the ordinary charge. */
   free_delivery?: 'all' | 'inside_city' | null;
+  /** Price by quantity (as ProductDetail.quantity_pricing); null / absent = none. */
+  quantity_pricing?: unknown;
   reviews: { count: number; average: number | null; items: FunnelReview[] };
 };
 
@@ -832,6 +838,10 @@ export type CreateOrderInput = {
    *  from the link, and refuses it (422 offer_ended / offer_phone_not_allowed /
    *  offer_cart_mixed) rather than ever placing it at the ordinary price. */
   offer_token?: string;
+  /** Price by quantity: this build prices a product's price table (lib/
+   *  quantity-pricing), and the API applies the table only when an order says
+   *  so. Set by submitOrder itself on EVERY order — never by a form. */
+  pricing_version?: number;
   /* + where the shopper came from (lib/attribution): `entry` and `ref_host`
      always, the rest when known — the API's order "Origin". */
 } & AttributionFields;

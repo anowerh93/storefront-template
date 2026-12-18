@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
 import { STOREFRONT_SLUG } from '../lib/api';
 import type { FreeDelivery } from '../lib/free-delivery';
+import { hasPriceTable, priceCart, type QuantityPricing } from '../lib/quantity-pricing';
 
 /**
  * Client-side multi-product cart (Phase 2).
@@ -45,6 +46,14 @@ export type CartLine = {
    *  (getFreeDelivery), since the shop may have changed it since. The server
    *  decides the order's total either way (lib/free-delivery). */
   free_delivery?: FreeDelivery;
+  /** Price by quantity: the product's table when the line was added (or when
+   *  any line of the same product was added since — see withProductTable).
+   *  With a price table, `unit_price` is the product's own price (variant
+   *  prices are ignored) and the product's lines are priced together (lib/
+   *  quantity-pricing priceCart); with a minimum only, the lines keep their
+   *  own prices and only their pieces are counted against it. Absent = none,
+   *  priced as before. The order's totals come from the server either way. */
+  quantity_pricing?: QuantityPricing | null;
 };
 
 /** Everything needed to add a line except its quantity. */
@@ -83,6 +92,26 @@ const sameLine = (
   (l.variant_index ?? null) === (variantIndex ?? null) &&
   choiceKey(l.variant_choice) === choiceKey(choice);
 
+/**
+ * A product's table is the product's, not the line's: adding a line brings
+ * every line of that product to the table it carries now (and to its base
+ * price), so the cart never prices one product by two tables. A product that
+ * had no table and still has none is left exactly as it was.
+ */
+function withProductTable(items: CartLine[], line: AddCartInput): CartLine[] {
+  const qp = line.quantity_pricing ?? null;
+  const touched = qp !== null || items.some((l) => l.product_id === line.product_id && l.quantity_pricing);
+  if (!touched) return items;
+  return items.map((l) => {
+    if (l.product_id !== line.product_id) return l;
+    const { quantity_pricing: _old, ...rest } = l;
+    if (!qp) return rest;
+    // A price table prices every line from the product's own price; a minimum
+    // alone leaves each line's own (variant) price as it is.
+    return hasPriceTable(qp) ? { ...rest, unit_price: line.unit_price, quantity_pricing: qp } : { ...rest, quantity_pricing: qp };
+  });
+}
+
 /** Clamp to >= 1 and <= the per-line ceiling (stock and the 20-unit cap). */
 const clampQty = (qty: number, max: number | null): number =>
   Math.min(Math.max(1, Math.floor(qty)), lineCeiling(max));
@@ -109,14 +138,17 @@ export const useCart = create<CartState>()(
           const exists = state.items.some((l) => sameLine(l, line.product_id, line.variant_index, line.variant_choice));
           if (exists) {
             return {
-              items: state.items.map((l) =>
-                sameLine(l, line.product_id, line.variant_index, line.variant_choice)
-                  ? { ...l, ...line, quantity: clampQty(l.quantity + qty, line.max_stock) }
-                  : l,
+              items: withProductTable(
+                state.items.map((l) =>
+                  sameLine(l, line.product_id, line.variant_index, line.variant_choice)
+                    ? { ...l, ...line, quantity: clampQty(l.quantity + qty, line.max_stock) }
+                    : l,
+                ),
+                line,
               ),
             };
           }
-          return { items: [...state.items, { ...line, quantity: clampQty(qty, line.max_stock) }] };
+          return { items: withProductTable([...state.items, { ...line, quantity: clampQty(qty, line.max_stock) }], line) };
         }),
 
       removeFromCart: (productId, variantIndex, choice = null) =>
@@ -146,9 +178,10 @@ export const useCart = create<CartState>()(
 export const cartCount = (items: CartLine[]): number =>
   items.reduce((n, l) => n + l.quantity, 0);
 
-/** Sum of line subtotals (display only — the server is the source of truth). */
-export const cartSubtotal = (items: CartLine[]): number =>
-  items.reduce((n, l) => n + l.unit_price * l.quantity, 0);
+/** Sum of line subtotals (display only — the server is the source of truth).
+ *  A product with a price table is priced on all its pieces together
+ *  (lib/quantity-pricing); every other line is unit price × quantity. */
+export const cartSubtotal = (items: CartLine[]): number => priceCart(items).subtotal;
 
 /**
  * Rehydrate the persisted cart once we're on the client, and report when it's
