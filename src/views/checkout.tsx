@@ -11,6 +11,8 @@ import { useCart, useCartHydrated, lineCeiling, type CartLine } from '../stores/
 import { formatBDT } from '../lib/format';
 import {
   belowMinimumText,
+  hasPriceTable,
+  lineUnitPrice,
   minimumQty,
   minimumText,
   piecesOf,
@@ -300,7 +302,7 @@ export function CheckoutPage({
       variant_choice: null,
       variant_label: variant ? variant.label : null,
       // With a price table, variant prices are ignored: the product's own price.
-      unit_price:    expressQp ? product.price : variant?.price ?? product.price,
+      unit_price:    lineUnitPrice(expressQp, product.price, variant?.price),
       quantity:      expressQty,
       max_stock:     variant ? variant.stock : null,
       currency:      product.currency,
@@ -1196,14 +1198,17 @@ export function CheckoutPage({
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium text-slate-900 line-clamp-2">{l.name}</p>
                         {l.variant_label && <p className="text-xs text-slate-500">{l.variant_label}</p>}
-                        {qp ? (
+                        {hasPriceTable(qp) ? (
                           <div data-quantity-pricing className="mt-0.5 text-xs text-slate-600">
                             <p className="text-sm font-semibold text-rose-600">{formatBDT(priced.lineTotals[i], { currency })}</p>
                             {tableText && <p>{tableText}</p>}
                             {minText && <p>{minText}</p>}
                           </div>
                         ) : (
-                          <p className="mt-0.5 text-sm font-semibold text-rose-600">{formatBDT(l.unit_price, { currency })}</p>
+                          <>
+                            <p className="mt-0.5 text-sm font-semibold text-rose-600">{formatBDT(l.unit_price, { currency })}</p>
+                            {minText && <p data-quantity-pricing className="text-xs text-slate-600">{minText}</p>}
+                          </>
                         )}
                         {!isExpress && (
                           <button

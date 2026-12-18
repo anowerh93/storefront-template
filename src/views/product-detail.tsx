@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { Star, Phone, Facebook, MessageCircle, Mail, Link2, Check, ShoppingBag, ShoppingCart, Minus, Plus, Truck } from 'lucide-react';
 import { freeDeliveryLabel, variantFreeDelivery } from '../lib/free-delivery';
 import { formatBDT, discountPct } from '../lib/format';
-import { minimumQty, minimumText, priceFor, qpLang, quantityTableText, readQuantityPricing } from '../lib/quantity-pricing';
+import { hasPriceTable, lineUnitPrice, minimumQty, minimumText, priceFor, qpLang, quantityTableText, readQuantityPricing } from '../lib/quantity-pricing';
 import { getIcon } from '../lib/icons';
 import { Header } from '../components/layout/header';
 import { Footer } from '../components/layout/footer';
@@ -183,9 +183,11 @@ function BuyBox({
   setVariantIdx: (index: number | null) => void;
 }) {
   // Price by quantity (lib/quantity-pricing): the product's table and minimum.
-  // With one, variant prices are ignored (the product's own price is the base)
-  // and the quantity starts at — and never goes under — the minimum.
+  // With a price table variant prices are ignored (the product's own price is
+  // the base); a minimum alone keeps today's prices. Either way the quantity
+  // starts at — and never goes under — the minimum.
   const qp = readQuantityPricing(product.quantity_pricing);
+  const priceTable = hasPriceTable(qp);
   const minQty = minimumQty(qp);
   const qpWords = qpLang(product.name, meta.name);
   const qpTable = quantityTableText(qp, qpWords, product.currency);
@@ -204,8 +206,8 @@ function BuyBox({
   // Picker button captions ("Maroon", not the combined label) + whether the
   // effective price differs across rows (only then does it join the caption).
   const optionCaptions = optionNames(product.variants);
-  const priceVaries = !qp && new Set(product.variants.map((v) => v.price ?? product.price)).size > 1;
-  const unitPrice = qp ? product.price : selected?.price ?? product.price;
+  const priceVaries = !priceTable && new Set(product.variants.map((v) => v.price ?? product.price)).size > 1;
+  const unitPrice = lineUnitPrice(qp, product.price, selected?.price);
   const inStock = selected ? selected.in_stock : product.in_stock;
   // Qty ceiling: the selected variant's stock, or the parent stock for
   // simple products (null = untracked → no ceiling).
@@ -218,9 +220,10 @@ function BuyBox({
   // `compareAt > unitPrice` guard at render still hides the nonsense case (a
   // variant priced at/above the base "was" never shows it), and the funnel's
   // pack picker has always used this same per-variant fallback.
-  const compareAt = qp ? product.compare_at_price : selected?.compare_at_price ?? product.compare_at_price;
-  // What the picked quantity costs by the table (null without one).
-  const qpPrice = qp ? priceFor(qp, product.price, qty) : null;
+  const compareAt = priceTable ? product.compare_at_price : selected?.compare_at_price ?? product.compare_at_price;
+  // What the picked quantity costs by the table (null without one — a
+  // minimum alone shows no total of its own).
+  const qpPrice = priceTable ? priceFor(qp, product.price, qty) : null;
   const discount = discountPct(unitPrice, compareAt);
   const benefits = product.funnel?.benefits ?? [];
   const phone = meta.whatsapp?.trim() || null;

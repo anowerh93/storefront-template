@@ -11,9 +11,11 @@
  *   n ≥ the from-row's qty       → n × its `each`
  *   otherwise                    → the product's own price × n
  *
- * Variant prices are ignored while a table is set: the base is the product's
- * own price. A product without a table (null / absent) is priced exactly as
- * before — this file is never asked about it.
+ * Variant prices are ignored while a table is set (a row or a from-row): the
+ * base is the product's own price. A product with a MINIMUM only (no row, no
+ * from-row) keeps today's pricing exactly — variant prices included, unit
+ * price × quantity per line — and only enforces the minimum. A product with
+ * neither (null / absent) is priced exactly as before.
  *
  * The server decides the order's total either way: every order carries
  * `pricing_version: 2` (lib/api submitOrder), the API applies the table only
@@ -67,11 +69,32 @@ export function readQuantityPricing(raw: unknown): QuantityPricing | null {
   return { min_order_qty: min, tiers, from };
 }
 
+/** Does this product carry a price table (a row or a from-row)? A minimum
+ *  alone is no table: the product keeps its own (and its variants') prices. */
+export function hasPriceTable(qp: QuantityPricing | null | undefined): boolean {
+  return !!qp && (qp.tiers.length > 0 || qp.from !== null);
+}
+
+/**
+ * The unit price a line is added at: the product's own price while a price
+ * table is set (variant prices are ignored), else the variant's, else the
+ * product's — exactly as before.
+ */
+export function lineUnitPrice(
+  qp: QuantityPricing | null | undefined,
+  productPrice: number,
+  variantPrice: number | null | undefined,
+): number {
+  return hasPriceTable(qp) ? productPrice : variantPrice ?? productPrice;
+}
+
 /** The price of n pieces of one product with this table (see the header). */
 export function priceFor(qp: QuantityPricing | null | undefined, basePrice: number, n: number): QuantityPrice {
   if (!qp) return { ok: true, total: basePrice * n };
   const min = qp.min_order_qty;
   if (min != null && n < min) return { ok: false, reason: 'below_min', min };
+  // A minimum alone: today's price, exactly.
+  if (!hasPriceTable(qp)) return { ok: true, total: basePrice * n };
   const exact = qp.tiers.find((t) => t.qty === n);
   if (exact) return { ok: true, total: exact.total };
   if (qp.from && n >= qp.from.qty) return { ok: true, total: paisa(qp.from.each * n) };
@@ -86,7 +109,8 @@ export function minimumQty(qp: QuantityPricing | null | undefined): number {
 /* ── Carts ──────────────────────────────────────────────────────────────── */
 
 /** The part of a cart line this file reads. `unit_price` of a line on a
- *  product with a table is the product's own price (the base). */
+ *  product with a price table is the product's own price (the base); with a
+ *  minimum only it is the line's own (variant) price, as before. */
 export type PricedLineInput = {
   product_id: number;
   unit_price: number;
@@ -110,11 +134,14 @@ export type PricedCart = {
  * priced together — all its pieces, whatever the variant — and the product's
  * total is spread over its lines in proportion to their pieces, whole paisa,
  * the remainder on its last line, so the lines add up to it exactly. The
- * table is read off the product's first line that carries one.
+ * table is read off the product's first line that carries one. A product with
+ * a minimum only keeps its lines' own totals; its pieces are only counted
+ * against the minimum.
  */
 export function priceCart<L extends PricedLineInput>(lines: L[]): PricedCart {
   const lineTotals = lines.map((l) => l.unit_price * l.quantity);
   const belowMin: BelowMinimum[] = [];
+  let spreadAny = false;
 
   const groups = new Map<number, number[]>();
   lines.forEach((l, i) => {
@@ -135,6 +162,13 @@ export function priceCart<L extends PricedLineInput>(lines: L[]): PricedCart {
     const first = lines[idx.find((i) => lines[i].quantity_pricing) ?? idx[0]];
     const qp = first.quantity_pricing ?? null;
     const n = idx.reduce((s, i) => s + lines[i].quantity, 0);
+    if (!hasPriceTable(qp)) {
+      // A minimum only: the lines keep their own totals.
+      const min = qp?.min_order_qty;
+      if (min != null && n < min) belowMin.push({ product_id: productId, min, have: n });
+      continue;
+    }
+    spreadAny = true;
     const price = priceFor(qp, first.unit_price, n);
     let total: number;
     if (price.ok) {
@@ -151,7 +185,7 @@ export function priceCart<L extends PricedLineInput>(lines: L[]): PricedCart {
   const sum = lineTotals.reduce((s, t) => s + t, 0);
   // Whole paisa once a table spread a total over lines; a cart without one
   // sums exactly as it always did.
-  return { lineTotals, subtotal: groups.size > 0 ? paisa(sum) : sum, belowMin };
+  return { lineTotals, subtotal: spreadAny ? paisa(sum) : sum, belowMin };
 }
 
 /** `total` over lines of these piece counts: proportional, whole paisa, the

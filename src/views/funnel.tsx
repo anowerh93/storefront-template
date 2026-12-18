@@ -18,7 +18,7 @@ import { attributionFor } from '../lib/attribution';
 import { sizeOptions, optionNames, sizePickerHeading } from '../lib/variants';
 import { formatBDT, discountPct } from '../lib/format';
 import { cartShipsFree, deliveryFee, variantFreeDelivery } from '../lib/free-delivery';
-import { minimumQty, minimumText, priceFor, qpLang, quantityTableText, readQuantityPricing } from '../lib/quantity-pricing';
+import { hasPriceTable, lineUnitPrice, minimumQty, minimumText, priceFor, qpLang, quantityTableText, readQuantityPricing } from '../lib/quantity-pricing';
 import { mintEventId, pixel } from '../lib/pixel';
 import { deviceHint, deviceId } from '../lib/device';
 import { FitImage } from '../components/ui/fit-image';
@@ -1014,10 +1014,12 @@ function RelatedProducts({ heading, products, btn }: { heading: string; products
  */
 export function OrderForm({ config, product, meta, btn, visitorCountry, offerToken }: { config: FunnelBlockConfig['order_form']; product: FunnelProduct; meta: StorefrontMeta; btn: BtnTheme; visitorCountry: string | null; offerToken?: string }) {
   // Price by quantity (lib/quantity-pricing): the product's table and minimum.
-  // With one, the packs' own prices are ignored (the product's price is the
-  // base) and the quantity starts at — and never goes under — the minimum.
-  // An offer link's product carries none: the link prices the order.
+  // With a price table the packs' own prices are ignored (the product's price
+  // is the base); a minimum alone keeps today's prices. Either way the
+  // quantity starts at — and never goes under — the minimum. An offer link's
+  // product carries none: the link prices the order.
   const qp = readQuantityPricing(product.quantity_pricing);
+  const priceTable = hasPriceTable(qp);
   const minQty = minimumQty(qp);
   const qpWords = qpLang(product.name, meta.name);
   const qpTable = quantityTableText(qp, qpWords, product.currency);
@@ -1081,7 +1083,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   const [sizeChoice, setSizeChoice] = useState<string | null>(null);
   useEffect(() => setSizeChoice(null), [variantIdx]);
   const sizeMissing = sizeOpts.length > 0 && !sizeChoice;
-  const unitPrice = qp ? product.price : variant?.price ?? product.price;
+  const unitPrice = lineUnitPrice(qp, product.price, variant?.price);
 
   // One begin_checkout/InitiateCheckout per funnel visit — a failed submit
   // (network error, out-of-stock) re-runs onSubmit on retry and would
@@ -1115,7 +1117,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
 
   const selectedZone = form.watch('shipping_zone');
   const zone = zones.find((z) => z.code === selectedZone);
-  const qpPrice = qp ? priceFor(qp, product.price, qty) : null;
+  const qpPrice = priceTable ? priceFor(qp, product.price, qty) : null;
   const subtotal = qpPrice?.ok ? qpPrice.total : unitPrice * qty;
   // The funnel's one product, on the picked pack: free when that pack (or its
   // product) is free to the zone (lib/free-delivery), else the zone's fee
@@ -1640,7 +1642,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
                       </span>
                       <span className="text-sm font-semibold text-slate-900">{optionCaptions[i]}</span>
                     </span>
-                    {!qp && <span className="shrink-0 text-right">
+                    {!priceTable && <span className="shrink-0 text-right">
                       <span className="block">
                         <span className="text-sm font-bold text-rose-600">{formatBDT(vp, { currency: product.currency })}</span>
                         {vc && vc > vp && <span className="ml-1 text-xs text-slate-500 line-through">{formatBDT(vc, { currency: product.currency })}</span>}

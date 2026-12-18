@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   belowMinimumText,
+  hasPriceTable,
+  lineUnitPrice,
   minimumQty,
   minimumText,
   priceCart,
@@ -179,4 +181,62 @@ test('minimumText and belowMinimumText', () => {
   assert.equal(minimumText(null, 'bn'), null);
   assert.equal(belowMinimumText('Mug', 3, 2, 'en'), '"Mug" has a minimum order of 3 pcs (you have 2 pcs).');
   assert.equal(belowMinimumText('মগ', 3, 1, 'bn'), '"মগ" সর্বনিম্ন ৩ পিস অর্ডার করতে হবে (এখন ১ পিস)।');
+});
+
+// ── A minimum without a table: today's pricing, only the minimum enforced ──
+
+const minOnly: QuantityPricing = { min_order_qty: 3, tiers: [], from: null };
+
+test('min only: today\'s price (variant price kept), below the minimum refused', () => {
+  assert.equal(hasPriceTable(minOnly), false);
+  assert.equal(hasPriceTable(table), true);
+  assert.equal(hasPriceTable({ min_order_qty: null, tiers: [], from: { qty: 2, each: 5 } }), true);
+  assert.equal(hasPriceTable(null), false);
+  // The line is added at its variant's price, 110 (product 100).
+  assert.equal(lineUnitPrice(minOnly, 100, 110), 110);
+  assert.equal(lineUnitPrice(null, 100, 110), 110);
+  assert.equal(lineUnitPrice(minOnly, 100, null), 100);
+  assert.deepEqual(priceFor(minOnly, 110, 3), { ok: true, total: 330 });
+  assert.deepEqual(priceFor(minOnly, 99.9, 3), { ok: true, total: 99.9 * 3 });
+  assert.deepEqual(priceFor(minOnly, 110, 2), { ok: false, reason: 'below_min', min: 3 });
+  assert.equal(minimumQty(minOnly), 3);
+  assert.equal(quantityTableText(minOnly, 'en'), null);
+  assert.equal(minimumText(minOnly, 'en'), 'Minimum 3 pcs');
+  assert.equal(minimumText(minOnly, 'bn'), 'সর্বনিম্ন ৩ পিস');
+});
+
+test('min only in a cart: lines keep their own (variant) totals; pieces counted together', () => {
+  const ok = priceCart([
+    { product_id: 7, unit_price: 110, quantity: 3, quantity_pricing: minOnly },
+  ]);
+  assert.deepEqual(ok.lineTotals, [330]);
+  assert.equal(ok.subtotal, 330);
+  assert.deepEqual(ok.belowMin, []);
+
+  const two = priceCart([{ product_id: 7, unit_price: 110, quantity: 2, quantity_pricing: minOnly }]);
+  assert.deepEqual(two.belowMin, [{ product_id: 7, min: 3, have: 2 }]);
+  assert.deepEqual(two.lineTotals, [220]);
+
+  // Red at 110 + Blue at 120: 3 pieces in all meet the minimum, each line its own price.
+  const mixed = priceCart([
+    { product_id: 7, unit_price: 110, quantity: 1, quantity_pricing: minOnly },
+    { product_id: 7, unit_price: 120, quantity: 2, quantity_pricing: minOnly },
+  ]);
+  assert.deepEqual(mixed.lineTotals, [110, 240]);
+  assert.equal(mixed.subtotal, 350);
+  assert.deepEqual(mixed.belowMin, []);
+
+  // No paisa rounding is added for a minimum alone: the same float sum as before.
+  const plain = priceCart([{ product_id: 1, unit_price: 0.1, quantity: 1 }, { product_id: 7, unit_price: 0.2, quantity: 3, quantity_pricing: minOnly }]);
+  assert.equal(plain.subtotal, 0.1 + 0.2 * 3);
+});
+
+test('a product with tiers still ignores variant prices', () => {
+  assert.equal(lineUnitPrice(table, 100, 110), 100);
+  // Added at the base (100), 3 pieces → the row's 320, not 3 × 110.
+  const r = priceCart([{ product_id: 7, unit_price: lineUnitPrice(table, 100, 110), quantity: 3, quantity_pricing: table }]);
+  assert.deepEqual(r.lineTotals, [320]);
+  const fromOnly: QuantityPricing = { min_order_qty: null, tiers: [], from: { qty: 2, each: 90 } };
+  assert.equal(lineUnitPrice(fromOnly, 100, 110), 100);
+  assert.deepEqual(priceFor(fromOnly, 100, 1), { ok: true, total: 100 });
 });

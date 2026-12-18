@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
 import { STOREFRONT_SLUG } from '../lib/api';
 import type { FreeDelivery } from '../lib/free-delivery';
-import { priceCart, type QuantityPricing } from '../lib/quantity-pricing';
+import { hasPriceTable, priceCart, type QuantityPricing } from '../lib/quantity-pricing';
 
 /**
  * Client-side multi-product cart (Phase 2).
@@ -48,10 +48,11 @@ export type CartLine = {
   free_delivery?: FreeDelivery;
   /** Price by quantity: the product's table when the line was added (or when
    *  any line of the same product was added since — see withProductTable).
-   *  With a table, `unit_price` is the product's own price (variant prices
-   *  are ignored) and the product's lines are priced together (lib/quantity-
-   *  pricing priceCart). Absent = no table, priced as before. The order's
-   *  totals come from the server either way. */
+   *  With a price table, `unit_price` is the product's own price (variant
+   *  prices are ignored) and the product's lines are priced together (lib/
+   *  quantity-pricing priceCart); with a minimum only, the lines keep their
+   *  own prices and only their pieces are counted against it. Absent = none,
+   *  priced as before. The order's totals come from the server either way. */
   quantity_pricing?: QuantityPricing | null;
 };
 
@@ -104,7 +105,10 @@ function withProductTable(items: CartLine[], line: AddCartInput): CartLine[] {
   return items.map((l) => {
     if (l.product_id !== line.product_id) return l;
     const { quantity_pricing: _old, ...rest } = l;
-    return qp ? { ...rest, unit_price: line.unit_price, quantity_pricing: qp } : rest;
+    if (!qp) return rest;
+    // A price table prices every line from the product's own price; a minimum
+    // alone leaves each line's own (variant) price as it is.
+    return hasPriceTable(qp) ? { ...rest, unit_price: line.unit_price, quantity_pricing: qp } : { ...rest, quantity_pricing: qp };
   });
 }
 

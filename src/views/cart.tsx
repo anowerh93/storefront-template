@@ -3,7 +3,7 @@ import { Loader2, Minus, Plus, ShoppingBag, ShoppingCart, Trash2 } from 'lucide-
 import { useCart, cartSubtotal, useCartHydrated, lineCeiling } from '../stores/cart';
 import { pixel } from '../lib/pixel';
 import { formatBDT } from '../lib/format';
-import { belowMinimumText, minimumQty, minimumText, piecesOf, priceCart, qpLang, quantityTableText } from '../lib/quantity-pricing';
+import { belowMinimumText, hasPriceTable, minimumQty, minimumText, piecesOf, priceCart, qpLang, quantityTableText } from '../lib/quantity-pricing';
 import { Header } from '../components/layout/header';
 import { Footer } from '../components/layout/footer';
 import { Button } from '../components/ui/button';
@@ -103,13 +103,16 @@ export function CartPage({ meta, categories = [] }: { meta: StorefrontMeta | nul
                       {l.name}
                     </a>
                     {l.variant_label && <p className="mt-0.5 text-xs text-slate-500">{l.variant_label}</p>}
-                    {qp ? (
+                    {hasPriceTable(qp) ? (
                       <div data-quantity-pricing className="mt-0.5 text-xs text-slate-600">
                         {tableText && <p className="font-semibold text-rose-600">{tableText}</p>}
                         {minText && <p>{minText}</p>}
                       </div>
                     ) : (
-                      <p className="mt-0.5 text-sm font-semibold text-rose-600">{formatBDT(l.unit_price, { currency })}</p>
+                      <>
+                        <p className="mt-0.5 text-sm font-semibold text-rose-600">{formatBDT(l.unit_price, { currency })}</p>
+                        {minText && <p data-quantity-pricing className="mt-0.5 text-xs text-slate-600">{minText}</p>}
+                      </>
                     )}
 
                     <div className="mt-2 flex items-center gap-3">
