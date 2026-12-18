@@ -65,6 +65,7 @@ import { homepageProductIds } from './home-data';
 import type { FreeDelivery, FreeDeliveryNow } from './free-delivery';
 import type { OfferData } from './offer';
 import { readReviewReceipt } from './review-photos';
+import { BELOW_MINIMUM_CODE, PRICING_VERSION } from './quantity-pricing';
 
 const API_BASE = (import.meta.env.PUBLIC_API_BASE ?? '').replace(/\/$/, '');
 export const STOREFRONT_SLUG = import.meta.env.PUBLIC_STOREFRONT_SLUG ?? '';
@@ -572,7 +573,10 @@ export async function submitOrder(input: CreateOrderInput, idempotencyKey?: stri
       ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       ...(input.cf_turnstile_response ? { 'cf-turnstile-response': input.cf_turnstile_response } : {}),
     },
-    body: JSON.stringify(input),
+    // Every order says this build prices quantity tables (lib/quantity-
+    // pricing): the API applies a product's table only then. One place, so
+    // the checkout, the funnel form and the offer page all send it.
+    body: JSON.stringify({ ...input, pricing_version: PRICING_VERSION }),
     cache: 'no-store',
   });
   // Parse defensively: an HTML error page (502, maintenance) would make
@@ -598,10 +602,17 @@ export async function submitOrder(input: CreateOrderInput, idempotencyKey?: stri
     // this cart is still being checked): they lock the order button for the
     // `retry_after` seconds that come with it (payWaitSeconds). Everything
     // else is shown as the server's message.
+    // A refusal may also name its code as a plain string — 422
+    // { error: 'below_minimum_qty', message, product_id, min_order_qty }
+    // (a product under its minimum order): the shopper sees its message.
     const err = new ApiError(
       msg,
       res.status,
-      typeof json?.error?.code === 'string' ? json.error.code : undefined,
+      typeof json?.error?.code === 'string'
+        ? json.error.code
+        : json?.error === BELOW_MINIMUM_CODE
+          ? BELOW_MINIMUM_CODE
+          : undefined,
       typeof json?.error?.retry_after === 'number' ? json.error.retry_after : undefined,
     );
     // 409 amount_changed ('manual_full'): the amount the shopper must send
@@ -646,7 +657,8 @@ export async function getPaymentQuote(input: PaymentQuoteInput, signal?: AbortSi
     const res = await fetch(buildUrl('/payment-quote'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(input),
+      // Priced like the order it stands for: the same pricing_version.
+      body: JSON.stringify({ ...input, pricing_version: PRICING_VERSION }),
       cache: 'no-store',
       signal: abort?.signal ?? signal,
     });

@@ -18,6 +18,7 @@ import { attributionFor } from '../lib/attribution';
 import { sizeOptions, optionNames, sizePickerHeading } from '../lib/variants';
 import { formatBDT, discountPct } from '../lib/format';
 import { cartShipsFree, deliveryFee, variantFreeDelivery } from '../lib/free-delivery';
+import { minimumQty, minimumText, priceFor, qpLang, quantityTableText, readQuantityPricing } from '../lib/quantity-pricing';
 import { mintEventId, pixel } from '../lib/pixel';
 import { deviceHint, deviceId } from '../lib/device';
 import { FitImage } from '../components/ui/fit-image';
@@ -1012,7 +1013,16 @@ function RelatedProducts({ heading, products, btn }: { heading: string; products
  * address would keep the token), and the token never rides in funnel_url.
  */
 export function OrderForm({ config, product, meta, btn, visitorCountry, offerToken }: { config: FunnelBlockConfig['order_form']; product: FunnelProduct; meta: StorefrontMeta; btn: BtnTheme; visitorCountry: string | null; offerToken?: string }) {
-  const [qty, setQty] = useState(1);
+  // Price by quantity (lib/quantity-pricing): the product's table and minimum.
+  // With one, the packs' own prices are ignored (the product's price is the
+  // base) and the quantity starts at — and never goes under — the minimum.
+  // An offer link's product carries none: the link prices the order.
+  const qp = readQuantityPricing(product.quantity_pricing);
+  const minQty = minimumQty(qp);
+  const qpWords = qpLang(product.name, meta.name);
+  const qpTable = quantityTableText(qp, qpWords, product.currency);
+  const qpMinimum = minimumText(qp, qpWords);
+  const [qty, setQty] = useState(minQty);
   // Open on the merchant's pre-selected "default pack" (e.g. 3KG) when one is
   // flagged; otherwise fall back to the first variant (old products, none set).
   const [variantIdx, setVariantIdx] = useState<number | null>(
@@ -1071,7 +1081,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   const [sizeChoice, setSizeChoice] = useState<string | null>(null);
   useEffect(() => setSizeChoice(null), [variantIdx]);
   const sizeMissing = sizeOpts.length > 0 && !sizeChoice;
-  const unitPrice = variant?.price ?? product.price;
+  const unitPrice = qp ? product.price : variant?.price ?? product.price;
 
   // One begin_checkout/InitiateCheckout per funnel visit — a failed submit
   // (network error, out-of-stock) re-runs onSubmit on retry and would
@@ -1105,7 +1115,8 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
 
   const selectedZone = form.watch('shipping_zone');
   const zone = zones.find((z) => z.code === selectedZone);
-  const subtotal = unitPrice * qty;
+  const qpPrice = qp ? priceFor(qp, product.price, qty) : null;
+  const subtotal = qpPrice?.ok ? qpPrice.total : unitPrice * qty;
   // The funnel's one product, on the picked pack: free when that pack (or its
   // product) is free to the zone (lib/free-delivery), else the zone's fee
   // unless the threshold is reached.
@@ -1614,6 +1625,8 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
             <Label>{product.variants.length > 1 ? 'Choose your pack' : 'Option'}</Label>
             <div className="mt-1.5 grid gap-2">
               {product.variants.map((v, i) => {
+                // With a price table the packs share the table's price: no
+                // price of their own is shown.
                 const vp = v.price ?? product.price;
                 const vc = v.compare_at_price ?? product.compare_at_price;
                 const off = discountPct(vp, vc);
@@ -1627,7 +1640,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
                       </span>
                       <span className="text-sm font-semibold text-slate-900">{optionCaptions[i]}</span>
                     </span>
-                    <span className="shrink-0 text-right">
+                    {!qp && <span className="shrink-0 text-right">
                       <span className="block">
                         <span className="text-sm font-bold text-rose-600">{formatBDT(vp, { currency: product.currency })}</span>
                         {vc && vc > vp && <span className="ml-1 text-xs text-slate-500 line-through">{formatBDT(vc, { currency: product.currency })}</span>}
@@ -1636,7 +1649,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
                       {vc && vc > vp && (
                         <span className="mt-0.5 block text-[11px] font-semibold text-emerald-600">Save {formatBDT(vc - vp, { currency: product.currency })}</span>
                       )}
-                    </span>
+                    </span>}
                   </button>
                 );
               })}
@@ -1723,11 +1736,17 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
         <div className="flex items-center justify-between border-t border-slate-100 pt-4">
           <span className="text-sm font-medium text-slate-700">Quantity</span>
           <div className="flex items-center overflow-hidden rounded-lg border border-slate-300">
-            <button type="button" onClick={() => setQty(Math.max(1, qty - 1))} disabled={submitting || qty <= 1} aria-label="Decrease" className="px-2 py-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40"><Minus className="h-3.5 w-3.5" /></button>
+            <button type="button" onClick={() => setQty(Math.max(minQty, qty - 1))} disabled={submitting || qty <= minQty} aria-label="Decrease" className="px-2 py-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40"><Minus className="h-3.5 w-3.5" /></button>
             <span className="w-8 text-center text-sm font-semibold tabular-nums">{qty}</span>
             <button type="button" onClick={() => setQty(qty + 1)} disabled={submitting} aria-label="Increase" className="px-2 py-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40"><Plus className="h-3.5 w-3.5" /></button>
           </div>
         </div>
+        {qp && (qpTable || qpMinimum) && (
+          <div data-quantity-pricing className="-mt-2 space-y-0.5 text-right text-xs text-slate-600">
+            {qpTable && <p className="font-semibold text-slate-900">{qpTable}</p>}
+            {qpMinimum && <p className="font-semibold text-amber-700">{qpMinimum}</p>}
+          </div>
+        )}
 
         {/* A refused payment method: said HERE, where the picker changed (the
             error box is at the top of a long form). Outside the picker's own

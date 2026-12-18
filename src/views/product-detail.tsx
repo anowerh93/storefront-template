@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { Star, Phone, Facebook, MessageCircle, Mail, Link2, Check, ShoppingBag, ShoppingCart, Minus, Plus, Truck } from 'lucide-react';
 import { freeDeliveryLabel, variantFreeDelivery } from '../lib/free-delivery';
 import { formatBDT, discountPct } from '../lib/format';
+import { minimumQty, minimumText, priceFor, qpLang, quantityTableText, readQuantityPricing } from '../lib/quantity-pricing';
 import { getIcon } from '../lib/icons';
 import { Header } from '../components/layout/header';
 import { Footer } from '../components/layout/footer';
@@ -181,7 +182,15 @@ function BuyBox({
   variantIdx: number | null;
   setVariantIdx: (index: number | null) => void;
 }) {
-  const [qty, setQty] = useState(1);
+  // Price by quantity (lib/quantity-pricing): the product's table and minimum.
+  // With one, variant prices are ignored (the product's own price is the base)
+  // and the quantity starts at — and never goes under — the minimum.
+  const qp = readQuantityPricing(product.quantity_pricing);
+  const minQty = minimumQty(qp);
+  const qpWords = qpLang(product.name, meta.name);
+  const qpTable = quantityTableText(qp, qpWords, product.currency);
+  const qpMinimum = minimumText(qp, qpWords);
+  const [qty, setQty] = useState(minQty);
   const [added, setAdded] = useState(false);
   const addToCart = useCart((s) => s.addToCart);
   const selected = product.variants.find((v) => v.index === variantIdx) ?? null;
@@ -195,8 +204,8 @@ function BuyBox({
   // Picker button captions ("Maroon", not the combined label) + whether the
   // effective price differs across rows (only then does it join the caption).
   const optionCaptions = optionNames(product.variants);
-  const priceVaries = new Set(product.variants.map((v) => v.price ?? product.price)).size > 1;
-  const unitPrice = selected?.price ?? product.price;
+  const priceVaries = !qp && new Set(product.variants.map((v) => v.price ?? product.price)).size > 1;
+  const unitPrice = qp ? product.price : selected?.price ?? product.price;
   const inStock = selected ? selected.in_stock : product.in_stock;
   // Qty ceiling: the selected variant's stock, or the parent stock for
   // simple products (null = untracked → no ceiling).
@@ -209,7 +218,9 @@ function BuyBox({
   // `compareAt > unitPrice` guard at render still hides the nonsense case (a
   // variant priced at/above the base "was" never shows it), and the funnel's
   // pack picker has always used this same per-variant fallback.
-  const compareAt = selected?.compare_at_price ?? product.compare_at_price;
+  const compareAt = qp ? product.compare_at_price : selected?.compare_at_price ?? product.compare_at_price;
+  // What the picked quantity costs by the table (null without one).
+  const qpPrice = qp ? priceFor(qp, product.price, qty) : null;
   const discount = discountPct(unitPrice, compareAt);
   const benefits = product.funnel?.benefits ?? [];
   const phone = meta.whatsapp?.trim() || null;
@@ -239,6 +250,7 @@ function BuyBox({
         max_stock: maxStock,
         currency: product.currency,
         free_delivery: selectedFree,
+        ...(qp ? { quantity_pricing: qp } : {}),
       },
       qty,
     );
@@ -334,6 +346,12 @@ function BuyBox({
         <p className="text-sm text-slate-700">
           Status: <span className={inStock ? 'font-semibold text-emerald-600' : 'font-semibold text-rose-600'}>{inStock ? 'In Stock' : 'Out of Stock'}</span>
         </p>
+        {qp && (qpTable || qpMinimum) && (
+          <div data-quantity-pricing className="space-y-0.5 text-sm text-slate-700">
+            {qpTable && <p className="font-semibold text-slate-900">{qpTable}</p>}
+            {qpMinimum && <p className="text-xs font-semibold text-amber-700">{qpMinimum}</p>}
+          </div>
+        )}
         {freeDelivery && (
           <p data-free-delivery className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
             <Truck className="h-3.5 w-3.5" aria-hidden="true" />
@@ -414,8 +432,8 @@ function BuyBox({
             <div className="flex items-center overflow-hidden rounded-xl border border-slate-300">
               <button
                 type="button"
-                onClick={() => setQty((q) => Math.max(1, q - 1))}
-                disabled={qty <= 1}
+                onClick={() => setQty((q) => Math.max(minQty, q - 1))}
+                disabled={qty <= minQty}
                 aria-label="Decrease quantity"
                 className="px-3 py-2 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
               >
@@ -432,6 +450,9 @@ function BuyBox({
                 <Plus className="h-4 w-4" />
               </button>
             </div>
+            {qpPrice?.ok && (
+              <span data-quantity-total className="text-sm font-semibold text-rose-600">= {formatBDT(qpPrice.total, { currency: product.currency })}</span>
+            )}
             {maxStock != null && maxStock > 0 && maxStock <= 10 && (
               <span className="text-xs text-slate-500">Only {maxStock} left</span>
             )}

@@ -10,6 +10,16 @@ import { attributionFor } from '../lib/attribution';
 import { useCart, useCartHydrated, lineCeiling, type CartLine } from '../stores/cart';
 import { formatBDT } from '../lib/format';
 import {
+  belowMinimumText,
+  minimumQty,
+  minimumText,
+  piecesOf,
+  priceCart,
+  qpLang,
+  quantityTableText,
+  readQuantityPricing,
+} from '../lib/quantity-pricing';
+import {
   cartShipsFree,
   deliveryFee,
   lineFreeDelivery,
@@ -174,7 +184,10 @@ export function CheckoutPage({
   const removeCartLine = useCart((s) => s.removeFromCart);
   const clearCart = useCart((s) => s.clear);
 
-  const [expressQty, setExpressQty] = useState(Math.max(1, initialQty || 1));
+  // A buy-now product's price table, as the page's product detail has it now
+  // (lib/quantity-pricing); its quantity never starts under its minimum.
+  const expressQp = product ? readQuantityPricing(product.quantity_pricing) : null;
+  const [expressQty, setExpressQty] = useState(Math.max(minimumQty(expressQp), initialQty || 1));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The order button's lock after a 409 payment_unresolved (see usePayWait);
@@ -286,15 +299,26 @@ export function CheckoutPage({
       // Legacy ?p&v&q deep links carry no size choice — degraded (range) line.
       variant_choice: null,
       variant_label: variant ? variant.label : null,
-      unit_price:    variant?.price ?? product.price,
+      // With a price table, variant prices are ignored: the product's own price.
+      unit_price:    expressQp ? product.price : variant?.price ?? product.price,
       quantity:      expressQty,
       max_stock:     variant ? variant.stock : null,
       currency:      product.currency,
       free_delivery: variantFreeDelivery(variant, product.free_delivery),
+      ...(expressQp ? { quantity_pricing: expressQp } : {}),
     };
   }, [product, variantIndex, expressQty]);
 
   const lines: CartLine[] = isExpress ? (expressLine ? [expressLine] : []) : cartItems;
+  // The cart priced: a product with a price table on all its pieces together
+  // (lib/quantity-pricing), every other line as unit price × quantity — the
+  // same sum as before for a cart without one. Display only: the order's own
+  // totals come from the server. A product below its minimum holds the order.
+  const priced = priceCart(lines);
+  const belowMinTexts = priced.belowMin.map((b) => {
+    const name = lines.find((l) => l.product_id === b.product_id)?.name ?? '';
+    return belowMinimumText(name, b.min, b.have, qpLang(name, meta?.name));
+  });
 
   // Each line's free delivery as it is NOW, read from the API (a cart line
   // keeps the value it had when it was added; the shop may have turned it off
@@ -332,7 +356,7 @@ export function CheckoutPage({
     if (!isExpress && !hydrated) return; // wait for the real cart, not the SSR-empty one
     beganCheckout.current = true;
     pixel.initiateCheckout({
-      value: lines.reduce((n, l) => n + l.unit_price * l.quantity, 0),
+      value: priced.subtotal,
       numItems: lines.reduce((n, l) => n + l.quantity, 0),
       currency: meta?.currency,
       items: lines.map((l) => ({
@@ -351,7 +375,7 @@ export function CheckoutPage({
   // so this is derived, not just `meta.advance_payment != null`. Computed
   // from `lines` (available pre-early-return) so the clear-effect below can
   // sit above the hook-count guard, same discipline as the GA4 effect.
-  const advanceSubtotalLive = lines.reduce((n, l) => n + l.unit_price * l.quantity, 0);
+  const advanceSubtotalLive = priced.subtotal;
   // The methods offerable for this cart and the one in force. Plain derived
   // values (no hooks) computed HERE because the advance box below depends on
   // the method and must stay above the early returns.
@@ -560,7 +584,7 @@ export function CheckoutPage({
   const selectedZone = form.watch('shipping_zone');
   const pauseCopy = payConfirm ? payPauseCopy(payConfirm, currency) : null;
   const zone = zones.find((z) => z.code === selectedZone);
-  const subtotal = lines.reduce((n, l) => n + l.unit_price * l.quantity, 0);
+  const subtotal = priced.subtotal;
   // Advance applies to COD only, and only when the policy owes something for
   // THIS subtotal (advanceVisible, computed above) — a zero-amount policy row
   // must not render the box or promise an advance in the COD copy.
@@ -597,6 +621,12 @@ export function CheckoutPage({
   // it does not describe, with nothing left to clear it.
   // Express mode edits a local qty; cart mode writes through to the store.
   function changeQty(line: CartLine, next: number) {
+    // A product with a minimum: its pieces, all its lines together, never go
+    // under it by a stepper (removing a line still can — the order is then held).
+    const floor = line.quantity_pricing
+      ? Math.max(1, line.quantity + minimumQty(line.quantity_pricing) - piecesOf(lines, line.product_id))
+      : 1;
+    if (next < line.quantity && next < floor) return;
     const clamped = Math.min(Math.max(1, next), lineCeiling(line.max_stock));
     if (isExpress) setExpressQty(clamped);
     else setCartQty(line.product_id, line.variant_index, clamped, line.variant_choice);
@@ -621,6 +651,12 @@ export function CheckoutPage({
   async function onSubmit(values: FormData) {
     if (lines.length === 0) return;
     if (inflight.current) return;
+    // A product below its minimum order: the button is held and the line says
+    // why — this is for a submit that does not come from it.
+    if (belowMinTexts.length > 0) {
+      setError(belowMinTexts.join(' '));
+      return;
+    }
     // Locked by the API's "still checking your earlier payment" — the button
     // is disabled too; this is for a submit that does not come from it.
     if (waitLeft > 0) return;
@@ -1145,7 +1181,13 @@ export function CheckoutPage({
 
                 {/* Product lines */}
                 <ul className="divide-y divide-slate-100">
-                  {lines.map((l) => (
+                  {lines.map((l, i) => {
+                    const qp = l.quantity_pricing ?? null;
+                    const lang = qpLang(l.name, meta.name);
+                    const tableText = quantityTableText(qp, lang, currency);
+                    const minText = minimumText(qp, lang);
+                    const atFloor = qp ? piecesOf(lines, l.product_id) - 1 < minimumQty(qp) : false;
+                    return (
                     <li key={`${l.product_id}:${l.variant_index ?? '-'}:${l.variant_choice?.size ?? '-'}`} className="flex items-start gap-3 py-4">
                       <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-slate-100 ring-1 ring-slate-200">
                         {/* sizes: fixed 64px thumb — see cart.tsx. */}
@@ -1154,7 +1196,15 @@ export function CheckoutPage({
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium text-slate-900 line-clamp-2">{l.name}</p>
                         {l.variant_label && <p className="text-xs text-slate-500">{l.variant_label}</p>}
-                        <p className="mt-0.5 text-sm font-semibold text-rose-600">{formatBDT(l.unit_price, { currency })}</p>
+                        {qp ? (
+                          <div data-quantity-pricing className="mt-0.5 text-xs text-slate-600">
+                            <p className="text-sm font-semibold text-rose-600">{formatBDT(priced.lineTotals[i], { currency })}</p>
+                            {tableText && <p>{tableText}</p>}
+                            {minText && <p>{minText}</p>}
+                          </div>
+                        ) : (
+                          <p className="mt-0.5 text-sm font-semibold text-rose-600">{formatBDT(l.unit_price, { currency })}</p>
+                        )}
                         {!isExpress && (
                           <button
                             type="button"
@@ -1168,12 +1218,13 @@ export function CheckoutPage({
                       </div>
                       {/* qty stepper */}
                       <div className="flex items-center overflow-hidden rounded-lg border border-slate-300">
-                        <button type="button" onClick={() => changeQty(l, l.quantity - 1)} disabled={submitting || l.quantity <= 1} aria-label="Decrease quantity" className="px-2 py-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40"><Minus className="h-3.5 w-3.5" /></button>
+                        <button type="button" onClick={() => changeQty(l, l.quantity - 1)} disabled={submitting || l.quantity <= 1 || atFloor} aria-label="Decrease quantity" className="px-2 py-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40"><Minus className="h-3.5 w-3.5" /></button>
                         <span className="w-8 text-center text-sm font-semibold tabular-nums">{l.quantity}</span>
                         <button type="button" onClick={() => changeQty(l, l.quantity + 1)} disabled={submitting || l.quantity >= lineCeiling(l.max_stock)} aria-label="Increase quantity" className="px-2 py-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40"><Plus className="h-3.5 w-3.5" /></button>
                       </div>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
 
                 {/* Shipping method */}
@@ -1304,7 +1355,7 @@ export function CheckoutPage({
                   </>
                 ) : (
                   <>
-                    <Button ref={orderBtn} type="submit" variant="brand" size="lg" className="mt-4 w-full shadow-md" aria-describedby={waitLeft > 0 ? 'co-pay-wait' : undefined} disabled={submitting || lines.length === 0 || waitLeft > 0 || manualBlocked}>
+                    <Button ref={orderBtn} type="submit" variant="brand" size="lg" className="mt-4 w-full shadow-md" aria-describedby={waitLeft > 0 ? 'co-pay-wait' : undefined} disabled={submitting || lines.length === 0 || waitLeft > 0 || manualBlocked || belowMinTexts.length > 0}>
                       {payOnline ? <CreditCard className="h-4 w-4" /> : <ShoppingCart className="h-4 w-4" />}
                       {submitting
                         ? (payOnline ? 'Starting payment…' : 'Placing order…')
@@ -1321,6 +1372,12 @@ export function CheckoutPage({
                                   : 'Place Order'
                                 : `Place Order — ${formatBDT(total, { currency })}`}
                     </Button>
+                    {/* A product below its minimum order (lib/quantity-pricing). */}
+                    {belowMinTexts.length > 0 && (
+                      <div role="alert" data-below-minimum className="mt-2 space-y-1 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                        {belowMinTexts.map((t) => <p key={t}>{t}</p>)}
+                      </div>
+                    )}
                     {/* Why the button is locked (usePayWait) — also after a
                         reload, when the answer that locked it is gone. */}
                     {waitLeft > 0 && (
