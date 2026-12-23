@@ -70,7 +70,7 @@ import {
 } from '../components/order/checkout-extras';
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
-import { OFFER_COPY, bnDigits, offerRefusalText, offerTimeLeft, withoutOfferToken } from '../lib/offer';
+import { OFFER_COPY, bnDigits, offerPriceIsFrom, offerRefusalText, offerTimeLeft, withoutOfferToken } from '../lib/offer';
 import {
   AMOUNT_CHANGED_CODE,
   manualClaim,
@@ -845,8 +845,7 @@ function Gallery({ images, name }: { images: string[]; name: string }) {
 
 function PriceBlock({ config, product, offer = false }: { config: FunnelBlockConfig['price']; product: FunnelProduct; offer?: boolean }) {
   const off = discountPct(product.price, product.compare_at_price);
-  // An offer's price is its cheapest pack's when the packs differ.
-  const from = offer && product.variants.some((v) => v.price !== product.price);
+  const from = offer && offerPriceIsFrom(product);
   return (
     <section className="text-center">
       <div className="inline-flex flex-wrap items-baseline justify-center gap-3 rounded-2xl bg-brand-50 px-6 py-4 ring-1 ring-brand-100">
@@ -861,18 +860,24 @@ function PriceBlock({ config, product, offer = false }: { config: FunnelBlockCon
   );
 }
 
-/** Counts to the offer link's own end; nothing when it has none. The first draw is the server's, so it hydrates as sent. */
+/**
+ * Counts to the offer link's own end; nothing when it has none. The first draw
+ * is the server's, so it hydrates as sent. From then on the visitor's clock
+ * only measures the time since this page arrived, whatever it says itself.
+ */
 function OfferCountdown({ endsAt, serverNow }: { endsAt: string | null; serverNow: number }) {
   const [now, setNow] = useState(serverNow);
   useEffect(() => {
     if (!endsAt) return;
-    const ahead = Date.now() - serverNow;
-    const tick = () => setNow(Date.now() - ahead);
+    const [nav] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+    const arrived = Date.now() - (performance.now() - (nav?.responseStart ?? 0));
+    const tick = () => setNow(serverNow + (Date.now() - arrived));
+    tick();
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
   }, [endsAt, serverNow]);
   const left = offerTimeLeft(endsAt, now);
-  return left ? <p className="mt-2 text-2xl font-extrabold tabular-nums text-amber-900" data-offer-countdown>{left}</p> : null;
+  return left ? <p role="timer" aria-label={`${OFFER_COPY.ends}: ${left}`} className="mt-2 text-2xl font-extrabold tabular-nums text-amber-900" data-offer-countdown>{left}</p> : null;
 }
 
 /** `timer` (an offer page) stands in for the builder's own countdown, which starts again for every visitor. */
@@ -1210,7 +1215,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   // change, only while the method is selected. Same contract as checkout.tsx.
   const manualOffer = payMethod === 'manual_full' ? manualFullOffer(liveMeta) : null;
   const mfQuote = useManualQuote(
-    manualOffer
+    manualOffer && !preview
       ? {
           items: orderItems,
           shipping_zone: selectedZone || undefined,
@@ -1233,6 +1238,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   const takesCod = payMethods.includes('cod');
   const orderHeading = config.heading && (takesCod || !isStockCodCopy(config.heading))
     ? config.heading
+    : offerToken ? OFFER_COPY.heading
     : takesCod ? 'Order now — Cash on Delivery' : 'Order now';
   // A COD-only store keeps the form exactly as it was — the picker only
   // appears when there is a choice to make or COD is not what's on offer.
@@ -1907,7 +1913,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
           </>
         ) : (
           <>
-            <Button ref={orderBtn} type="submit" variant="brand" size="lg" className={`w-full shadow-md${(btn.bg || btn.text) ? ' hover:opacity-90' : ''}`} style={ctaStyle(btn)} aria-describedby={inStock && waitLeft > 0 ? 'f-pay-wait' : undefined} disabled={preview || !inStock || submitting || sizeMissing || waitLeft > 0 || manualBlocked}>
+            <Button ref={orderBtn} type="submit" variant="brand" size="lg" className={`w-full shadow-md${(btn.bg || btn.text) ? ' hover:opacity-90' : ''}`} style={ctaStyle(btn)} aria-describedby={preview ? 'f-preview' : inStock && waitLeft > 0 ? 'f-pay-wait' : undefined} disabled={preview || !inStock || submitting || sizeMissing || waitLeft > 0 || manualBlocked}>
               {payOnline ? <CreditCard className="h-4 w-4" /> : <ShoppingBag className="h-4 w-4" />}
               {submitting
                 ? (payOnline ? 'Starting payment…' : 'Placing order…')
@@ -1922,7 +1928,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
                         : <RT html={config.button_label || 'Confirm Order'} />}
             </Button>
             {preview && (
-              <p className="text-center text-sm text-slate-500">This is a preview: no order can be placed here.</p>
+              <p id="f-preview" className="text-center text-sm text-slate-500">This is a preview: no order can be placed here.</p>
             )}
             {/* Why the button is locked (usePayWait) — also after a reload,
                 when the answer that locked it is gone. Not under "Out of

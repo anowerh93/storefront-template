@@ -5,6 +5,7 @@ import {
   offerAsFunnelProduct,
   offerDesign,
   offerPreview,
+  offerPriceIsFrom,
   offerTimeLeft,
   withoutOfferToken,
   type OfferData,
@@ -48,7 +49,7 @@ const offer = (cfg?: unknown, over: object = {}): OfferData => ({
 test('no design, an older API or an unreadable one = the simple page', () => {
   assert.equal(offerDesign(offer()), null);
   assert.equal(offerDesign(offer(undefined, { design: null })), null);
-  for (const bad of [null, 'x', {}, { section_order: 'hero' }, config({ hero: null }), config({ faq: { items: 'x' } }), config({ benefits: undefined })]) {
+  for (const bad of [null, 'x', {}, { section_order: 'hero' }, config({ hero: null }), config({ hero: [] }), config({ faq: { items: 'x' } }), config({ benefits: undefined }), config({ gallery: { image_urls: 'x' } })]) {
     assert.equal(offerDesign(offer(bad)), null, JSON.stringify(bad)?.slice(0, 60));
   }
 });
@@ -76,6 +77,53 @@ test('the order form is always there, and blank lines get the offer\'s own Bangl
   assert.equal(d.hero.cta_label, OFFER_COPY.cta);
 });
 
+test('a block is drawn once, and an old page without the newer blocks still draws', () => {
+  const d = offerDesign(offer(config({ section_order: ['hero', 'order_form', 'hero', 'order_form', 3, null], certifications: undefined, video: null })))!;
+  assert.deepEqual(d.section_order, ['hero', 'order_form']);
+  assert.equal(d.certifications, undefined);
+  assert.equal(d.video, undefined);
+});
+
+test('a value the blocks would trip over is written out or left out', () => {
+  const d = offerDesign(offer(config({
+    button_bg: 123,
+    button_text: ['x'],
+    hero: { visible: true, headline: 5, subheadline: { a: 1 }, cta_label: { a: 1 }, bg_type: 'color', bg_color: ['#000'], bg_gradient_angle: '90', image_url: null },
+    benefits: { visible: true, title: 'T', items: [null, 'plain', { title: 5, body: ['x'] }, 7] },
+    why_us: { visible: true, title: '', items: [null, { title: 'w', body: 'b' }] },
+    faq: { visible: true, items: [null, { q: 'q', a: 'a' }] },
+    trust_badges: { visible: true, items: [null, { icon: 'truck', title: 5 }] },
+    gallery: { visible: true, image_urls: ['/a.webp', null, 4, ''] },
+    reviews: { visible: true, title: '', screenshot_urls: 'x' },
+    certifications: { visible: true, title: '', image_urls: 'x' },
+    order_form: { visible: true, heading: { a: 1 }, button_label: 7 },
+  })))!;
+  assert.equal(d.button_bg, '');
+  assert.equal(d.button_text, '');
+  assert.equal(d.hero.headline, '5');
+  assert.equal(d.hero.subheadline, undefined);
+  assert.equal(d.hero.cta_label, OFFER_COPY.cta);
+  assert.equal(d.hero.bg_color, undefined);
+  assert.equal(d.hero.bg_gradient_angle, undefined);
+  assert.equal(d.hero.image_url, null);
+  assert.deepEqual(d.benefits.items, ['plain', { title: '5', body: undefined }]);
+  assert.deepEqual(d.why_us.items, [{ title: 'w', body: 'b' }]);
+  assert.deepEqual(d.faq.items, [{ q: 'q', a: 'a' }]);
+  assert.deepEqual(d.trust_badges.items, [{ icon: 'truck', title: '5' }]);
+  assert.deepEqual(d.gallery.image_urls, ['/a.webp']);
+  assert.equal(d.reviews.screenshot_urls, undefined);
+  assert.equal(d.certifications?.image_urls, undefined);
+  assert.equal(d.order_form.heading, OFFER_COPY.heading);
+  assert.equal(d.order_form.button_label, '7');
+});
+
+test('a design the builder saved comes through as saved', () => {
+  const hero = { visible: true, layout: 'split', eyebrow: 'e', headline: '<strong>h</strong>', headline_style: 'plain', subheadline: 's', image_url: '/h.webp', slide_urls: ['/1.webp'], cta_label: 'Buy', bg_type: 'gradient', bg_color: '#fff', bg_gradient_from: '#000', bg_gradient_to: '#111', bg_gradient_angle: 90, bg_image_url: null };
+  const d = offerDesign(offer(config({ hero, font: 'bengali', animate: false, button_bg: '#be185d', button_text: '#fff' })))!;
+  assert.deepEqual(d.hero, hero);
+  assert.deepEqual([d.font, d.animate, d.button_bg, d.button_text], ['bengali', false, '#be185d', '#fff']);
+});
+
 test('the landing page\'s own object is left as it was', () => {
   const cfg = config();
   offerDesign(offer(cfg));
@@ -99,7 +147,7 @@ test('only a preview value of the API\'s shape is passed on', () => {
   for (const bad of [null, '', '1', `${good}x`, `${good}&a=b`, `1-1-${'A'.repeat(40)}`]) assert.equal(offerPreview(bad), null);
 });
 
-test('every price a block shows is the offer\'s', () => {
+test('the product the blocks are given carries the offer\'s prices only', () => {
   const p = offerAsFunnelProduct(offer(config()))!;
   assert.equal(p.price, 1111);
   assert.equal(p.compare_at_price, 1500);
@@ -110,6 +158,8 @@ test('every price a block shows is the offer\'s', () => {
   });
   const packs = offerAsFunnelProduct(offer(config(), { product: product({ variants: [v(0, 900, 1000), v(1, null, 50), v(2, 1080, 1200)] }) }))!;
   assert.deepEqual(packs.variants.map((x) => x.price), [900, 1080]);
+  assert.equal(offerPriceIsFrom(packs), true);
+  assert.equal(offerPriceIsFrom(p), false);
   assert.equal(offerAsFunnelProduct(offer(config(), { product: product({ variants: [v(1, null, 50)] }) })), null);
 });
 

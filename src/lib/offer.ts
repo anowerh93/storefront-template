@@ -109,45 +109,92 @@ const OFFER_BLOCKS = [
   'reviews', 'certifications', 'video', 'faq', 'trust_badges',
 ] as const;
 
-/** Blocks whose list the page reads without asking (`config.x.items.length`). */
-const OFFER_LIST_BLOCKS = ['benefits', 'why_us', 'faq', 'trust_badges'] as const;
+/** Blocks a landing page saved before they existed may lack. */
+const OPTIONAL_BLOCKS: readonly string[] = ['certifications', 'video'];
+
+/** Blocks the page reads a list of without asking (`config.x.items.length`). */
+const LIST_OF: Record<string, string> = {
+  benefits: 'items', why_us: 'items', faq: 'items', trust_badges: 'items', gallery: 'image_urls',
+};
+
+const NUMBER_FIELDS: readonly string[] = ['bg_gradient_angle', 'countdown_minutes'];
+
+type Fields = Record<string, unknown>;
+
+function isFields(value: unknown): value is Fields {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * One value as the blocks may read it: they call `.trim()` on a text and
+ * `.map()` on a list without asking, and one that throws takes the whole page
+ * down. A number where a text belongs is written out, anything else that does
+ * not belong is left out.
+ */
+function field(key: string, value: unknown): unknown {
+  if (key === 'items') {
+    return Array.isArray(value)
+      ? value.filter((item) => typeof item === 'string' || isFields(item)).map((item) => (isFields(item) ? fields(item) : item))
+      : undefined;
+  }
+  if (key.endsWith('_urls')) {
+    return Array.isArray(value) ? value.filter((url) => typeof url === 'string' && url !== '') : undefined;
+  }
+  if (NUMBER_FIELDS.includes(key)) return typeof value === 'number' ? value : undefined;
+  if (typeof value === 'number') return String(value);
+  return typeof value === 'object' && value !== null ? undefined : value;
+}
+
+function fields(block: Fields): Fields {
+  return Object.fromEntries(Object.entries(block).map(([key, value]) => [key, field(key, value)]));
+}
 
 /**
  * The design an offer page is drawn with, or null for the simple page (none
  * chosen, an older API, or blocks this build cannot read: a page that does
  * not draw sells nothing). Made fit for an offer here:
- *  - the order form is always shown, whatever the landing page hides;
+ *  - the order form is always shown, once, whatever the landing page hides;
  *  - a button or heading left blank gets the offer page's own Bangla line;
  *  - no related products, and no countdown from the builder's minutes, which
  *    start again for every visitor (the page counts to `ends_at`).
  */
 export function offerDesign(offer: OfferData): FunnelBlockConfig | null {
-  const config = offer.design?.config as FunnelBlockConfig | null | undefined;
-  if (!config || typeof config !== 'object' || !Array.isArray(config.section_order)) return null;
-  const blocks = config as unknown as Record<string, { items?: unknown } | undefined>;
-  for (const key of ['hero', 'gallery', 'price', 'urgency', 'order_form', 'reviews'] as const) {
-    if (!blocks[key] || typeof blocks[key] !== 'object') return null;
-  }
-  for (const key of OFFER_LIST_BLOCKS) {
-    if (!Array.isArray(blocks[key]?.items)) return null;
+  const raw: unknown = offer.design?.config;
+  if (!isFields(raw) || !Array.isArray(raw.section_order)) return null;
+
+  const clean: Record<string, Fields> = {};
+  for (const key of OFFER_BLOCKS) {
+    const block = raw[key];
+    if (isFields(block)) clean[key] = fields(block);
+    else if (!OPTIONAL_BLOCKS.includes(key)) return null;
+    if (LIST_OF[key] && !Array.isArray(clean[key][LIST_OF[key]])) return null;
   }
 
-  const order = config.section_order.filter((key) => (OFFER_BLOCKS as readonly string[]).includes(key));
+  const order = [...new Set<string>(raw.section_order)].filter((key) => (OFFER_BLOCKS as readonly string[]).includes(key));
   if (!order.includes('order_form')) order.push('order_form');
 
+  const { hero, order_form: form } = clean;
   return {
-    ...config,
+    ...clean,
     section_order: order,
-    hero: { ...config.hero, cta_label: config.hero.cta_label || OFFER_COPY.cta },
-    urgency: { ...config.urgency, countdown_minutes: 0 },
+    animate: raw.animate !== false,
+    font: raw.font === 'bengali' ? 'bengali' : 'default',
+    button_bg: typeof raw.button_bg === 'string' ? raw.button_bg : '',
+    button_text: typeof raw.button_text === 'string' ? raw.button_text : '',
+    hero: { ...hero, cta_label: hero.cta_label || OFFER_COPY.cta },
+    urgency: { ...clean.urgency, countdown_minutes: 0 },
     order_form: {
-      ...config.order_form,
+      ...form,
       visible: true,
-      heading: config.order_form.heading || OFFER_COPY.heading,
-      button_label: config.order_form.button_label || OFFER_COPY.button,
+      heading: form.heading || OFFER_COPY.heading,
+      button_label: form.button_label || OFFER_COPY.button,
     },
-    related_products: undefined,
-  };
+  } as unknown as FunnelBlockConfig;
+}
+
+/** Whether the price shown is only the cheapest option's ("৳900 থেকে"). */
+export function offerPriceIsFrom(product: FunnelProduct): boolean {
+  return product.variants.some((v) => v.price !== product.price);
 }
 
 /** The page's `preview` value when it has the API's shape (until-design-signature), else null: not asked about. */

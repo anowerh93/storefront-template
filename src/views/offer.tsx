@@ -21,7 +21,7 @@ import type { StorefrontMeta } from '../lib/types';
 import { formatBDT, discountPct } from '../lib/format';
 import { pixel } from '../lib/pixel';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
-import { OFFER_COPY, bnDigits, offerAsFunnelProduct, offerDesign, offerEndsLabel, type OfferData } from '../lib/offer';
+import { OFFER_COPY, bnDigits, offerAsFunnelProduct, offerDesign, offerEndsLabel, offerPriceIsFrom, type OfferData } from '../lib/offer';
 import { FunnelBlocks, OrderForm } from './funnel';
 
 export function OfferPage({
@@ -53,7 +53,7 @@ export function OfferPage({
   const regular = product.compare_at_price;
   const pct = discountPct(product.price, regular);
   const ends = offerEndsLabel(offer.ends_at);
-  const fromPrice = product.variants.length > 1 && product.variants.some((v) => v.price !== product.price);
+  const fromPrice = offerPriceIsFrom(product);
   const preview = !!offer.preview;
   const design = offerDesign(offer);
 
@@ -61,7 +61,7 @@ export function OfferPage({
     return (
       <>
         {offer.preview && <PreviewBar state={offer.preview.state} />}
-        <div className={`border-b border-rose-100 bg-rose-50 px-4 py-3 text-center${design.font === 'bengali' ? ' funnel-font-bn' : ''}`} data-offer-strip>
+        <aside aria-label={OFFER_COPY.badge} className={`border-b border-rose-100 bg-rose-50 px-4 py-3 text-center${design.font === 'bengali' ? ' funnel-font-bn' : ''}`} data-offer-strip>
           <p className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-sm font-semibold text-rose-700">
             <span>
               {OFFER_COPY.badge}
@@ -72,7 +72,7 @@ export function OfferPage({
           {offer.only_listed_phones && (
             <p className="mx-auto mt-1 max-w-2xl text-sm text-amber-800">{OFFER_COPY.listedOnly}</p>
           )}
-        </div>
+        </aside>
         <FunnelBlocks
           config={design}
           product={product}
@@ -152,17 +152,19 @@ export function OfferPage({
   );
 }
 
-/** The shop's own look at the page (`?preview=`), in the dashboard's language. Never on a customer's page. */
-function PreviewBar({ state }: { state: 'live' | 'off' | 'scheduled' }) {
+/**
+ * The shop's own look at the page (`?preview=`), in the dashboard's language.
+ * The address is good for half an hour and nobody can order on it: the bar
+ * says which one to send, should the shop copy it from the browser.
+ */
+function PreviewBar({ state }: { state: string }) {
   return (
-    <p className="bg-slate-900 px-4 py-2 text-center text-sm text-white" data-offer-preview={state}>
-      <strong>Preview.</strong> Only you see this bar.{' '}
-      {state === 'off'
-        ? 'This link is off: turn it on before you send it.'
-        : state === 'scheduled'
-          ? 'This link has not started yet.'
-          : 'This link is live.'}
-    </p>
+    <aside aria-label="Preview" className="bg-slate-900 px-4 py-2 text-center text-sm text-white" data-offer-preview={state}>
+      <strong>Preview.</strong>{' '}
+      {state === 'off' && 'This link is off: turn it on before you send it. '}
+      {state === 'scheduled' && 'This link has not started yet. '}
+      Do not send this address: use “Copy link” on the product&apos;s page.
+    </aside>
   );
 }
 
