@@ -1845,7 +1845,8 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
           <ManualFullPaymentBox
             idPrefix="f"
             offer={manualOffer}
-            quote={mfQuote.quote}
+            // A preview asks the API for nothing: the form's own total stands in.
+            quote={preview ? { status: 'ready', amount: total } : mfQuote.quote}
             onRetryQuote={mfQuote.retry}
             currency={product.currency}
             trx={mfTrx}

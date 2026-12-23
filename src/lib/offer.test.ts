@@ -101,9 +101,9 @@ test('a value the blocks would trip over is written out or left out', () => {
     button_bg: 123,
     button_text: ['x'],
     hero: { visible: true, headline: 5, subheadline: { a: 1 }, cta_label: { a: 1 }, bg_type: 'color', bg_color: ['#000'], bg_gradient_angle: '90', image_url: null },
-    benefits: { visible: true, title: 'T', items: [null, 'plain', { title: 5, body: ['x'] }, 7] },
+    benefits: { visible: true, title: 'T', items: [null, 'plain', { title: 5, body: ['x'], featured: 0 }, { title: true, featured: true }, 7] },
     why_us: { visible: true, title: '', items: [null, { title: 'w', body: 'b' }] },
-    faq: { visible: true, items: [null, { q: 'q', a: 'a' }] },
+    faq: { visible: 0, items: [null, { q: 'q', a: 'a' }] },
     trust_badges: { visible: true, items: [null, { icon: 'truck', title: 5 }] },
     gallery: { visible: true, image_urls: ['/a.webp', null, 4, ''] },
     reviews: { visible: true, title: '', screenshot_urls: 'x' },
@@ -118,9 +118,10 @@ test('a value the blocks would trip over is written out or left out', () => {
   assert.equal(d.hero.bg_color, undefined);
   assert.equal(d.hero.bg_gradient_angle, undefined);
   assert.equal(d.hero.image_url, null);
-  assert.deepEqual(d.benefits.items, ['plain', { title: '5', body: undefined }]);
+  assert.deepEqual(d.benefits.items, ['plain', { title: '5', body: undefined, featured: false }, { title: undefined, featured: true }]);
   assert.deepEqual(d.why_us.items, [{ title: 'w', body: 'b' }]);
   assert.deepEqual(d.faq.items, [{ q: 'q', a: 'a' }]);
+  assert.equal(d.faq.visible, false);
   assert.deepEqual(d.trust_badges.items, [{ icon: 'truck', title: '5' }]);
   assert.deepEqual(d.gallery.image_urls, ['/a.webp']);
   assert.equal(d.reviews.screenshot_urls, undefined);

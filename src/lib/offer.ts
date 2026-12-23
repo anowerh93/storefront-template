@@ -120,6 +120,8 @@ const LIST_OF: Record<string, string> = {
 
 const NUMBER_FIELDS: readonly string[] = ['bg_gradient_angle', 'countdown_minutes'];
 
+const FLAG_FIELDS: readonly string[] = ['visible', 'featured'];
+
 type Fields = Record<string, unknown>;
 
 function isFields(value: unknown): value is Fields {
@@ -141,9 +143,10 @@ function field(key: string, value: unknown): unknown {
   if (key.endsWith('_urls')) {
     return Array.isArray(value) ? value.filter((url) => typeof url === 'string' && url !== '') : undefined;
   }
+  if (FLAG_FIELDS.includes(key)) return Boolean(value);
   if (NUMBER_FIELDS.includes(key)) return typeof value === 'number' ? value : undefined;
   if (typeof value === 'number') return String(value);
-  return typeof value === 'object' && value !== null ? undefined : value;
+  return typeof value === 'string' || value === null ? value : undefined;
 }
 
 function fields(block: Fields): Fields {
