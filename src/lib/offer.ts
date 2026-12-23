@@ -27,6 +27,7 @@ export const OFFER_COPY = {
   button: 'অর্ডার কনফার্ম করুন',
   cta: 'অর্ডার করুন',
   days: 'দিন',
+  timeLeft: 'অফার শেষ হতে বাকি',
   endedTitle: 'অফারটি শেষ হয়েছে',
   endedBody: 'এই অফারটি এখন আর পাওয়া যাচ্ছে না।',
   endedHome: 'শপে যান',
@@ -190,6 +191,17 @@ export function offerDesign(offer: OfferData): FunnelBlockConfig | null {
       button_label: form.button_label || OFFER_COPY.button,
     },
   } as unknown as FunnelBlockConfig;
+}
+
+/**
+ * The urgency block as an offer page draws it, or null for none. The page's
+ * own timer brings its own line when the shop wrote none, and only on a link
+ * with an end: without one there is nothing to count and nothing to say.
+ */
+export function offerUrgency(config: FunnelBlockConfig['urgency'], endsAt: string | null): FunnelBlockConfig['urgency'] | null {
+  if (config.headline) return config;
+  if (endsAt) return { ...config, headline: OFFER_COPY.timeLeft };
+  return config.stock_text ? { ...config, headline: config.stock_text, stock_text: '' } : null;
 }
 
 /** Whether the price shown is only the cheapest option's ("৳900 থেকে"). */

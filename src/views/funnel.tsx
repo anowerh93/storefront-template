@@ -70,7 +70,7 @@ import {
 } from '../components/order/checkout-extras';
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
-import { OFFER_COPY, bnDigits, offerPriceIsFrom, offerRefusalText, offerTimeLeft, withoutOfferToken } from '../lib/offer';
+import { OFFER_COPY, bnDigits, offerPriceIsFrom, offerRefusalText, offerTimeLeft, offerUrgency, withoutOfferToken } from '../lib/offer';
 import {
   AMOUNT_CHANGED_CODE,
   manualClaim,
@@ -235,10 +235,12 @@ export function FunnelBlocks({
       }
       case 'price':
         return config.price.visible ? <PriceBlock config={config.price} product={product} offer={!!offer} /> : null;
-      case 'urgency':
-        return config.urgency.visible
-          ? <Urgency config={config.urgency} timer={offer ? <OfferCountdown endsAt={offer.endsAt} serverNow={offer.serverNow} /> : undefined} />
+      case 'urgency': {
+        const urgency = offer ? offerUrgency(config.urgency, offer.endsAt) : config.urgency;
+        return config.urgency.visible && urgency
+          ? <Urgency config={urgency} timer={offer ? <OfferCountdown endsAt={offer.endsAt} serverNow={offer.serverNow} /> : undefined} />
           : null;
+      }
       case 'order_form':
         return config.order_form.visible ? <OrderForm config={config.order_form} product={product} meta={meta} btn={btn} visitorCountry={visitorCountry} offerToken={offer?.token} preview={offer?.preview} /> : null;
       case 'why_us':

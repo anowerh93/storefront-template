@@ -6,6 +6,7 @@ import {
   offerDesign,
   offerPreview,
   offerPriceIsFrom,
+  offerUrgency,
   offerTimeLeft,
   withoutOfferToken,
   type OfferData,
@@ -75,6 +76,17 @@ test('the order form is always there, and blank lines get the offer\'s own Bangl
   assert.equal(d.order_form.heading, OFFER_COPY.heading);
   assert.equal(d.order_form.button_label, OFFER_COPY.button);
   assert.equal(d.hero.cta_label, OFFER_COPY.cta);
+});
+
+test('the urgency block speaks of an end only on a link that has one', () => {
+  const block = (headline: string, stock_text = '') => ({ visible: true, headline, stock_text, countdown_minutes: 0 });
+  const end = '2027-01-05T17:59:59Z';
+  assert.equal(offerUrgency(block(''), null), null);
+  assert.equal(offerUrgency(block(''), end)?.headline, OFFER_COPY.timeLeft);
+  assert.deepEqual(offerUrgency(block('', 'Only 5 left'), null), block('Only 5 left'));
+  // The shop's own words stay the shop's.
+  assert.deepEqual(offerUrgency(block('Hurry', 'Only 5 left'), null), block('Hurry', 'Only 5 left'));
+  assert.deepEqual(offerUrgency(block('Hurry'), end), block('Hurry'));
 });
 
 test('a block is drawn once, and an old page without the newer blocks still draws', () => {
