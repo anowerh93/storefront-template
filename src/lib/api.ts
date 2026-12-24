@@ -390,10 +390,12 @@ export function getFunnel(funnelSlug: string) {
  * A private offer link (src/lib/offer.ts). NEVER edge-cached: the API answers
  * no-store, the link can be turned off or used up at any minute, and a cached
  * copy keyed on the address would keep the secret token in the cache. A 404
- * (`offer_not_found`) or 410 (`offer_ended`) is thrown as ApiError.
+ * (`offer_not_found`) or 410 (`offer_ended`) is thrown as ApiError. `preview`
+ * = the shop's own signed look at the page (offerPreview).
  */
-export function getOffer(token: string) {
-  return apiFetch<OfferData>(`/offers/${encodeURIComponent(token)}`, { cache: false });
+export function getOffer(token: string, preview: string | null = null) {
+  const query = preview ? `?preview=${encodeURIComponent(preview)}` : '';
+  return apiFetch<OfferData>(`/offers/${encodeURIComponent(token)}${query}`, { cache: false });
 }
 
 // `image` (product photo / category banner / blog cover) is optional so

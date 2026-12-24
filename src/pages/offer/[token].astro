@@ -12,6 +12,9 @@
  * has ended" — never the ordinary product page. A closed shop renders Base's
  * ShopClosed, as everywhere.
  *
+ * `?preview=` (made by the shop's dashboard, checked by the API) is the shop's
+ * own look: no pixel, no tag manager, no custom code, and nothing to order.
+ *
  * A landing-pages-only build never reaches here: its middleware 404s every
  * route but the funnel and the order page, and the API does not serve offers
  * to such a store.
@@ -20,7 +23,7 @@ export const prerender = false;
 
 import Base from '../../layouts/Base.astro';
 import { ApiError, getOffer, getStorefrontGated, type StorefrontGate } from '../../lib/api';
-import { isOfferToken, type OfferData } from '../../lib/offer';
+import { isOfferToken, offerDesign, offerPreview, type OfferData } from '../../lib/offer';
 import { visitorCountry } from '../../lib/geo';
 import { OfferPage } from '../../views/offer';
 
@@ -31,7 +34,7 @@ let ended = false;
 
 const [offer, gate]: [OfferData | null, StorefrontGate] = await Promise.all([
   token
-    ? getOffer(token).catch((err) => {
+    ? getOffer(token, offerPreview(Astro.url.searchParams.get('preview'))).catch((err) => {
         if (err instanceof ApiError && err.status === 410) ended = true;
         // Never the token in a log line: the status and the code only.
         if (!(err instanceof ApiError) || (err.status !== 404 && err.status !== 410)) {
@@ -51,8 +54,11 @@ if (!offer && !gate.closed) {
 // Per visitor, never stored by a cache in between.
 Astro.response.headers.set('Cache-Control', 'private, no-store');
 Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+
+const bengali = offer !== null && offerDesign(offer)?.font === 'bengali';
+const serverNow = Date.now();
 ---
 
-<Base title={offer?.product?.name ?? 'অফারটি শেষ হয়েছে'} noindex={true} privateAddress={true} gate={gate}>
-  <OfferPage client:load offer={offer} token={token} meta={gate.meta} visitorCountry={country} />
+<Base title={offer?.product?.name ?? 'অফারটি শেষ হয়েছে'} noindex={true} privateAddress={true} gate={gate} bengaliFont={bengali} tracking={!offer?.preview}>
+  <OfferPage client:load offer={offer} token={token} meta={gate.meta} visitorCountry={country} serverNow={serverNow} />
 </Base>

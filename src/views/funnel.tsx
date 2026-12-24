@@ -70,7 +70,7 @@ import {
 } from '../components/order/checkout-extras';
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
-import { offerRefusalText, withoutOfferToken } from '../lib/offer';
+import { OFFER_COPY, bnDigits, offerPriceIsFrom, offerRefusalText, offerTimeLeft, offerUrgency, withoutOfferToken } from '../lib/offer';
 import {
   AMOUNT_CHANGED_CODE,
   manualClaim,
@@ -177,7 +177,48 @@ export function FunnelPage({
 
   if (!funnel || !meta) return <NotFound meta={meta} />;
 
-  const { config, product } = funnel;
+  return (
+    <FunnelBlocks
+      config={funnel.config}
+      product={funnel.product}
+      relatedProducts={funnel.related_products ?? []}
+      meta={meta}
+      visitorCountry={visitorCountry}
+    />
+  );
+}
+
+/**
+ * What a private offer link changes in the blocks (views/offer.tsx). Its
+ * product already carries the offer's prices (offerAsFunnelProduct), so every
+ * block that shows a price shows the offer's.
+ */
+export type OfferSkin = {
+  token: string;
+  /** The link's real end, null = none. The only thing a countdown counts to. */
+  endsAt: string | null;
+  /** The server's clock when the page was made: a visitor's wrong clock must not move the countdown. */
+  serverNow: number;
+  /** The shop's own look at the page: nothing can be ordered. */
+  preview: boolean;
+};
+
+/** A landing page's blocks, in the shop's order: the landing page itself, and an offer link that uses it as its design. */
+export function FunnelBlocks({
+  config,
+  product,
+  relatedProducts,
+  meta,
+  visitorCountry,
+  offer,
+}: {
+  config: FunnelBlockConfig;
+  product: FunnelProduct;
+  relatedProducts: ProductCard[];
+  meta: StorefrontMeta;
+  visitorCountry: string | null;
+  offer?: OfferSkin;
+}) {
   const order = config.section_order ?? [];
   const fontClass = config.font === 'bengali' ? 'funnel-font-bn' : '';
   const btn: BtnTheme = { bg: (config.button_bg || '').trim(), text: (config.button_text || '').trim() };
@@ -193,11 +234,15 @@ export function FunnelPage({
         return config.gallery.visible && imgs.length ? <Gallery images={imgs} name={product.name} /> : null;
       }
       case 'price':
-        return config.price.visible ? <PriceBlock config={config.price} product={product} /> : null;
-      case 'urgency':
-        return config.urgency.visible ? <Urgency config={config.urgency} /> : null;
+        return config.price.visible ? <PriceBlock config={config.price} product={product} offer={!!offer} /> : null;
+      case 'urgency': {
+        const urgency = offer ? offerUrgency(config.urgency, offer.endsAt) : config.urgency;
+        return config.urgency.visible && urgency
+          ? <Urgency config={urgency} timer={offer ? <OfferCountdown endsAt={offer.endsAt} serverNow={offer.serverNow} /> : undefined} />
+          : null;
+      }
       case 'order_form':
-        return config.order_form.visible ? <OrderForm config={config.order_form} product={product} meta={meta} btn={btn} visitorCountry={visitorCountry} /> : null;
+        return config.order_form.visible ? <OrderForm config={config.order_form} product={product} meta={meta} btn={btn} visitorCountry={visitorCountry} offerToken={offer?.token} preview={offer?.preview} /> : null;
       case 'why_us':
         return config.why_us.visible && config.why_us.items.length ? <WhyUs config={config.why_us} /> : null;
       case 'reviews': {
@@ -233,8 +278,7 @@ export function FunnelPage({
         // Optional chain: payloads cached before this block existed lack the key.
         // The resolved cards ride on the top-level payload, not in config.
         const rp = config.related_products;
-        const cards = funnel.related_products ?? [];
-        return rp?.visible && cards.length ? <RelatedProducts heading={rp.heading} products={cards} btn={btn} /> : null;
+        return rp?.visible && relatedProducts.length ? <RelatedProducts heading={rp.heading} products={relatedProducts} btn={btn} /> : null;
       }
       default:
         return null;
@@ -801,23 +845,45 @@ function Gallery({ images, name }: { images: string[]; name: string }) {
   );
 }
 
-function PriceBlock({ config, product }: { config: FunnelBlockConfig['price']; product: FunnelProduct }) {
+function PriceBlock({ config, product, offer = false }: { config: FunnelBlockConfig['price']; product: FunnelProduct; offer?: boolean }) {
   const off = discountPct(product.price, product.compare_at_price);
+  const from = offer && offerPriceIsFrom(product);
   return (
     <section className="text-center">
       <div className="inline-flex flex-wrap items-baseline justify-center gap-3 rounded-2xl bg-brand-50 px-6 py-4 ring-1 ring-brand-100">
-        <span className="text-3xl font-extrabold text-rose-600">{formatBDT(product.price, { currency: product.currency })}</span>
+        <span className="text-3xl font-extrabold text-rose-600">{formatBDT(product.price, { currency: product.currency })}{from && ` ${OFFER_COPY.from}`}</span>
         {product.compare_at_price && product.compare_at_price > product.price && (
           <span className="text-lg text-slate-500 line-through">{formatBDT(product.compare_at_price, { currency: product.currency })}</span>
         )}
-        {off && <span className="rounded-full bg-rose-600 px-2.5 py-1 text-xs font-bold text-white">Save {off}%</span>}
+        {off && <span className="rounded-full bg-rose-600 px-2.5 py-1 text-xs font-bold text-white">{offer ? `${bnDigits(off)}${OFFER_COPY.pctOff}` : <>Save {off}%</>}</span>}
       </div>
       {config.note && <RT as="p" className="mt-2 text-sm text-slate-500" html={config.note} />}
     </section>
   );
 }
 
-function Urgency({ config }: { config: FunnelBlockConfig['urgency'] }) {
+/**
+ * Counts to the offer link's own end; nothing when it has none. The first draw
+ * is the server's, so it hydrates as sent. From then on the visitor's clock
+ * only measures the time since this page arrived, whatever it says itself.
+ */
+function OfferCountdown({ endsAt, serverNow }: { endsAt: string | null; serverNow: number }) {
+  const [now, setNow] = useState(serverNow);
+  useEffect(() => {
+    if (!endsAt) return;
+    const [nav] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+    const arrived = Date.now() - (performance.now() - (nav?.responseStart ?? 0));
+    const tick = () => setNow(serverNow + (Date.now() - arrived));
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [endsAt, serverNow]);
+  const left = offerTimeLeft(endsAt, now);
+  return left ? <p role="timer" aria-label={`${OFFER_COPY.ends}: ${left}`} className="mt-2 text-2xl font-extrabold tabular-nums text-amber-900" data-offer-countdown>{left}</p> : null;
+}
+
+/** `timer` (an offer page) stands in for the builder's own countdown, which starts again for every visitor. */
+function Urgency({ config, timer }: { config: FunnelBlockConfig['urgency']; timer?: ReactNode }) {
   const [left, setLeft] = useState((config.countdown_minutes || 0) * 60);
   useEffect(() => {
     if (!config.countdown_minutes) return;
@@ -831,7 +897,7 @@ function Urgency({ config }: { config: FunnelBlockConfig['urgency'] }) {
     <section className="rounded-2xl bg-amber-50 px-5 py-4 text-center ring-1 ring-amber-200">
       <p className="flex items-center justify-center gap-2 font-bold text-amber-900"><Clock className="h-5 w-5" /> <RT html={config.headline} /></p>
       {config.stock_text && <RT as="p" className="mt-1 text-sm text-amber-700" html={config.stock_text} />}
-      {config.countdown_minutes > 0 && <p className="mt-2 text-2xl font-extrabold tabular-nums text-amber-900">{hh}:{mm}:{ss}</p>}
+      {timer ?? (config.countdown_minutes > 0 && <p className="mt-2 text-2xl font-extrabold tabular-nums text-amber-900">{hh}:{mm}:{ss}</p>)}
     </section>
   );
 }
@@ -1011,8 +1077,9 @@ function RelatedProducts({ heading, products, btn }: { heading: string; products
  * from the link (never from these figures), the abandoned-cart beacon stays
  * off (the call list would place it at the ordinary price, and its page
  * address would keep the token), and the token never rides in funnel_url.
+ * `preview` (the shop looking at its own offer page): nothing is ever sent.
  */
-export function OrderForm({ config, product, meta, btn, visitorCountry, offerToken }: { config: FunnelBlockConfig['order_form']; product: FunnelProduct; meta: StorefrontMeta; btn: BtnTheme; visitorCountry: string | null; offerToken?: string }) {
+export function OrderForm({ config, product, meta, btn, visitorCountry, offerToken, preview = false }: { config: FunnelBlockConfig['order_form']; product: FunnelProduct; meta: StorefrontMeta; btn: BtnTheme; visitorCountry: string | null; offerToken?: string; preview?: boolean }) {
   // Price by quantity (lib/quantity-pricing): the product's table and minimum.
   // With a price table the packs' own prices are ignored (the product's price
   // is the base); a minimum alone keeps today's prices. Either way the
@@ -1150,7 +1217,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   // change, only while the method is selected. Same contract as checkout.tsx.
   const manualOffer = payMethod === 'manual_full' ? manualFullOffer(liveMeta) : null;
   const mfQuote = useManualQuote(
-    manualOffer
+    manualOffer && !preview
       ? {
           items: orderItems,
           shipping_zone: selectedZone || undefined,
@@ -1173,6 +1240,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   const takesCod = payMethods.includes('cod');
   const orderHeading = config.heading && (takesCod || !isStockCodCopy(config.heading))
     ? config.heading
+    : offerToken ? OFFER_COPY.heading
     : takesCod ? 'Order now — Cash on Delivery' : 'Order now';
   // A COD-only store keeps the form exactly as it was — the picker only
   // appears when there is a choice to make or COD is not what's on offer.
@@ -1281,6 +1349,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   // delivery area and the payment method are locked — same contract as
   // checkout.tsx: what comes back is about the order AS SENT.
   async function onSubmit(values: FormData) {
+    if (preview) return; // the button is disabled — belt and braces
     if (sizeMissing) return; // the button is disabled — belt and braces
     if (inflight.current) return;
     if (waitLeft > 0) return; // locked — see usePayWait
@@ -1776,7 +1845,8 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
           <ManualFullPaymentBox
             idPrefix="f"
             offer={manualOffer}
-            quote={mfQuote.quote}
+            // A preview asks the API for nothing: the form's own total stands in.
+            quote={preview ? { status: 'ready', amount: total } : mfQuote.quote}
             onRetryQuote={mfQuote.retry}
             currency={product.currency}
             trx={mfTrx}
@@ -1846,7 +1916,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
           </>
         ) : (
           <>
-            <Button ref={orderBtn} type="submit" variant="brand" size="lg" className={`w-full shadow-md${(btn.bg || btn.text) ? ' hover:opacity-90' : ''}`} style={ctaStyle(btn)} aria-describedby={inStock && waitLeft > 0 ? 'f-pay-wait' : undefined} disabled={!inStock || submitting || sizeMissing || waitLeft > 0 || manualBlocked}>
+            <Button ref={orderBtn} type="submit" variant="brand" size="lg" className={`w-full shadow-md${(btn.bg || btn.text) ? ' hover:opacity-90' : ''}`} style={ctaStyle(btn)} aria-describedby={preview ? 'f-preview' : inStock && waitLeft > 0 ? 'f-pay-wait' : undefined} disabled={preview || !inStock || submitting || sizeMissing || waitLeft > 0 || manualBlocked}>
               {payOnline ? <CreditCard className="h-4 w-4" /> : <ShoppingBag className="h-4 w-4" />}
               {submitting
                 ? (payOnline ? 'Starting payment…' : 'Placing order…')
@@ -1860,6 +1930,9 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
                         ? `Pay Now — ${formatBDT(total, { currency: product.currency })}`
                         : <RT html={config.button_label || 'Confirm Order'} />}
             </Button>
+            {preview && (
+              <p id="f-preview" className="text-center text-sm text-slate-500">This is a preview: no order can be placed here.</p>
+            )}
             {/* Why the button is locked (usePayWait) — also after a reload,
                 when the answer that locked it is gone. Not under "Out of
                 stock": that button shows no timer to wait for. */}
