@@ -8,6 +8,7 @@
  * so this build serves the same set of pages and nothing more:
  *   - the funnel at /{slug}, and the /f/{slug} redirect to it;
  *   - the order page /order/{number} (thank-you, tracking, payment return);
+ *   - /api/e, where a page hands on its shopping steps (lib/server-events.ts);
  *   - robots.txt and the icons (/favicon.ico, /icon-{48,96,192,512}.png,
  *     /apple-touch-icon.png);
  *   - "/", as a page with the shop's name and the head it configured
@@ -36,6 +37,7 @@ export const FUNNELS_ONLY_ROUTES: readonly string[] = [
   '/[slug]',
   '/f/[slug]',
   '/order/[number]',
+  '/api/e',
   '/robots.txt',
   '/favicon.ico',
   '/icon-48.png',

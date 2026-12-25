@@ -29,6 +29,7 @@ import {
   type FreeDeliveryNow,
 } from '../lib/free-delivery';
 import { mintEventId, pixel } from '../lib/pixel';
+import { stepLines } from '../lib/server-events';
 import { deviceHint, deviceId } from '../lib/device';
 import { Header } from '../components/layout/header';
 import { Footer } from '../components/layout/footer';
@@ -367,6 +368,7 @@ export function CheckoutPage({
         price: l.unit_price,
         quantity: l.quantity,
       })),
+      lines: stepLines(lines),
     });
   }, [hydrated, lines.length]);
 
@@ -750,7 +752,7 @@ export function CheckoutPage({
       if (requireZone && zone) {
         pixel.addShippingInfo({ value: total, currency, shippingTier: zone.label, items: ga4Items });
       }
-      pixel.addPaymentInfo({ value: total, currency, paymentType: payMethod, items: ga4Items });
+      pixel.addPaymentInfo({ value: total, currency, paymentType: payMethod, items: ga4Items, lines: stepLines(lines), zone: zone?.code });
     }
     try {
       const order = await submitOrder(input, orderIdempotencyKey(idemKey.current, {
@@ -935,6 +937,7 @@ export function CheckoutPage({
         contentIds: lines.map((l) => l.product_id.toString()),
         items: ga4Items,
         metaEventId: order.meta_event_id ?? null,
+        metaContents: order.meta_contents ?? null,
         // Customer block for GTM (form state is still in scope here) — the
         // marketer maps customer.first_name/…/shipping_method on this event.
         customer: {
