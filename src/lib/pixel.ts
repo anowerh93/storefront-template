@@ -39,10 +39,19 @@
  * Server-side CAPI is handled by Laravel — these are the browser-side
  * mirrors needed for client-side optimization signals.
  *
+ * SERVER COPY (lib/server-events.ts): for a shop whose steps also go out from
+ * the server (`window.__rbServer`, printed by Base.astro), the four steps are
+ * handed on under the SAME event id, also when `fbq` is blocked, and
+ * InitiateCheckout / AddPaymentInfo / Purchase name their products the way
+ * the server does. For every other shop each fire is byte for byte what it
+ * was.
+ *
  * EVERY function here is exception-safe: tracking sits inside checkout
  * submit paths, and a throw (old WebView missing crypto.randomUUID, a
  * privacy extension breaking fbq) must never block an order.
  */
+
+import { contentFields, contentsOf, queueStep, serverEventsOn, type StepLine, type StepMore, type StepName } from './server-events.ts';
 
 declare global {
   interface Window {
@@ -92,6 +101,17 @@ function fire(event: string, params?: Record<string, unknown>, eventId?: string 
     if (eventId) args.push({ eventID: eventId });
     window.fbq(...args);
   } catch { /* tracking must never break the shop */ }
+}
+
+/**
+ * A step for Meta: from the browser, and for a shop with server events from
+ * the server too, under one id. `lines` = the products it is about.
+ */
+function step(name: StepName, params: Record<string, unknown>, eventId: string, lines: StepLine[], more?: StepMore) {
+  const on = serverEventsOn();
+  if (on && typeof params.value === 'number') params.value = Math.round(params.value * 100) / 100;
+  fire(name, on && !('content_ids' in params) ? { ...params, ...contentFields(contentsOf(lines)) } : params, eventId);
+  if (on) queueStep(name, eventId, lines, more);
 }
 
 /** GA4 e-commerce item row. `item_id` is optional because the order-status
@@ -234,9 +254,9 @@ export const pixel = {
 
   /** Payment method chosen at checkout submit — dual-fired (Meta has a
       canonical AddPaymentInfo standard event). One shared id on both. */
-  addPaymentInfo: (p: { value: number; currency?: string; paymentType?: string; items?: Ga4Item[] }) => {
+  addPaymentInfo: (p: { value: number; currency?: string; paymentType?: string; items?: Ga4Item[]; lines: StepLine[]; zone?: string | null; offer?: string | null }) => {
     const eid = mintEventId();
-    fire('AddPaymentInfo', { value: p.value, currency: p.currency ?? 'BDT' }, eid);
+    step('AddPaymentInfo', { value: p.value, currency: p.currency ?? 'BDT' }, eid, p.lines, { zone: p.zone, offer: p.offer });
     pushGa4('add_payment_info', {
       currency: p.currency ?? 'BDT',
       value: p.value,
@@ -245,15 +265,15 @@ export const pixel = {
     }, undefined, { eventId: eid });
   },
 
-  viewContent: (p: { id: number; name: string; price: number; currency?: string }) => {
+  viewContent: (p: { id: number; name: string; price: number; currency?: string; offer?: string | null }) => {
     const eid = mintEventId();
-    fire('ViewContent', {
+    step('ViewContent', {
       content_ids: [p.id.toString()],
       content_name: p.name,
       content_type: 'product',
       value: p.price,
       currency: p.currency ?? 'BDT',
-    }, eid);
+    }, eid, [{ id: p.id, quantity: 1 }], { offer: p.offer });
     pushGa4('view_item', {
       currency: p.currency ?? 'BDT',
       value: p.price,
@@ -261,15 +281,15 @@ export const pixel = {
     }, undefined, { eventId: eid });
   },
 
-  addToCart: (p: { id: number; name: string; price: number; quantity: number; currency?: string }) => {
+  addToCart: (p: { id: number; name: string; price: number; quantity: number; currency?: string; variant?: number | null }) => {
     const eid = mintEventId();
-    fire('AddToCart', {
+    step('AddToCart', {
       content_ids: [p.id.toString()],
       content_name: p.name,
       content_type: 'product',
       value: p.price * p.quantity,
       currency: p.currency ?? 'BDT',
-    }, eid);
+    }, eid, [{ id: p.id, quantity: p.quantity, variant: p.variant }]);
     pushGa4('add_to_cart', {
       currency: p.currency ?? 'BDT',
       value: p.price * p.quantity,
@@ -277,13 +297,13 @@ export const pixel = {
     }, undefined, { eventId: eid });
   },
 
-  initiateCheckout: (params: { value: number; numItems: number; currency?: string; items?: Ga4Item[] }) => {
+  initiateCheckout: (params: { value: number; numItems: number; currency?: string; items?: Ga4Item[]; lines: StepLine[]; offer?: string | null }) => {
     const eid = mintEventId();
-    fire('InitiateCheckout', {
+    step('InitiateCheckout', {
       value: params.value,
       num_items: params.numItems,
       currency: params.currency ?? 'BDT',
-    }, eid);
+    }, eid, params.lines, { offer: params.offer });
     pushGa4('begin_checkout', {
       currency: params.currency ?? 'BDT',
       value: params.value,
@@ -303,6 +323,10 @@ export const pixel = {
         never pair with the CAPI fire and would guarantee a GTM-tag double
         count. Absent id → the dataLayer push carries no event_id. */
     metaEventId?: string | null;
+    /** The products as the server names them in its own Purchase (the API's
+        `meta_contents`, only for a shop with server events). Without it the
+        fire is the one it always was. */
+    metaContents?: { id: string; quantity: number; item_price: number }[] | null;
     /** Customer details for the GTM mapping — pushed as a `customer` object
         alongside `ecommerce` (purchase event only). */
     customer?: PurchaseCustomer | null;
@@ -315,10 +339,11 @@ export const pixel = {
   }) => {
     const eid = params.metaEventId ?? null;
     if (!params.ga4Only) {
+      const same = serverEventsOn() && !!params.metaContents?.length;
       fire('Purchase', {
-        content_ids: params.contentIds,
+        ...(same ? contentFields(params.metaContents ?? []) : { content_ids: params.contentIds }),
         value: params.value,
-        num_items: params.numItems,
+        ...(same ? {} : { num_items: params.numItems }),
         currency: params.currency ?? 'BDT',
         order_id: params.orderNumber,
       }, eid);

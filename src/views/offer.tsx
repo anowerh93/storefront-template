@@ -42,7 +42,7 @@ export function OfferPage({
 
   useEffect(() => {
     if (product) {
-      pixel.viewContent({ id: product.id, name: product.name, price: product.price, currency: product.currency });
+      pixel.viewContent({ id: product.id, name: product.name, price: product.price, currency: product.currency, offer: token });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product?.id]);

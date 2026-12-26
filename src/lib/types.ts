@@ -153,7 +153,9 @@ export type StorefrontMeta = {
     /** WordPress-style "discourage search engines" (build/demo mode). */
     discourage?: boolean;
   };
-  pixel: { id: string | null };
+  /** `server` = this shop's steps also go to Meta from the server
+      (lib/server-events). Absent = no. */
+  pixel: { id: string | null; server?: boolean };
   /** Google Tag Manager container id ("GTM-XXXXXXX") — null when unset.
       Optional so builds against an older API (no `gtm` key yet) still work. */
   gtm?: { id: string | null };
@@ -789,6 +791,10 @@ export type CreateOrderInput = {
    *  one order per device until the store handles it, and "Block device".
    *  Always sent; the API ignores it while the store's switch is off. */
   device_id?: string;
+  /** This visitor's id for Meta (lib/server-events), so that the sale the
+   *  server sends names the visitor the pixel saw. Set by submitOrder itself,
+   *  for a shop with server events only. */
+  visitor_id?: string;
   /** Screen / cores / timezone (lib/device deviceHint) — the API's
    *  "probably the same phone in another browser" label, never a refusal. */
   device_hint?: import('./device').DeviceHint;
@@ -871,6 +877,9 @@ export type OrderResponse = {
       browser + server + GTM-tag fires into one. On BOTH the create response
       and the GET lookups, so the order-status page always has it. */
   meta_event_id?: string | null;
+  /** The products as the server's own Purchase names them. Only for a shop
+   *  with server events (lib/server-events): the browser's fire repeats it. */
+  meta_contents?: { id: string; quantity: number; item_price: number }[];
   /** From POST /orders, 'manual_full' only: the shop has yet to check the
    *  payment the shopper says they sent — the thank-you page says "We will
    *  confirm your order after checking the payment", never "paid". */

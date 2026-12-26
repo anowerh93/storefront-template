@@ -257,7 +257,7 @@ function BuyBox({
       },
       qty,
     );
-    pixel.addToCart({ id: product.id, name: product.name, price: unitPrice, quantity: qty, currency: product.currency });
+    pixel.addToCart({ id: product.id, name: product.name, price: unitPrice, quantity: qty, currency: product.currency, variant: selected ? selected.index : null });
   }
 
   function handleAddToCart() {

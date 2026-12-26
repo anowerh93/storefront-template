@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode, type CSSProperties } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode, type CSSProperties, type FormEvent } from 'react';
 import useEmblaCarousel from 'embla-carousel-react';
 import { useForm, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -21,6 +21,7 @@ import { cartShipsFree, deliveryFee, variantFreeDelivery } from '../lib/free-del
 import { hasPriceTable, lineUnitPrice, minimumQty, minimumText, priceFor, qpLang, quantityTableText, readQuantityPricing } from '../lib/quantity-pricing';
 import { mintEventId, pixel } from '../lib/pixel';
 import { deviceHint, deviceId } from '../lib/device';
+import { serverEventsOn, stepLines } from '../lib/server-events';
 import { FitImage } from '../components/ui/fit-image';
 import { MessengerCTA } from '../components/layout/messenger-cta';
 import { CertSlider } from '../components/ui/cert-slider';
@@ -1156,6 +1157,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   // (network error, out-of-stock) re-runs onSubmit on retry and would
   // otherwise re-push the event each click.
   const beganCheckout = useRef(false);
+  const sentPaymentInfo = useRef(false);
   // Synchronous re-entrancy guard + per-mount Idempotency-Key part — same
   // rationale as checkout.tsx: `disabled={submitting}` can't stop a rapid
   // double-tap (async zod validation), and the key collapses racing/replayed
@@ -1308,6 +1310,26 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
     }
   }, [!advance]);
 
+  // The checkout step, once per visit. A landing page has no checkout page to
+  // enter: for a shop with server events it is the first thing the shopper
+  // types into the form (startedTyping), for every other shop the first press
+  // of the order button, as it always was.
+  const beginCheckout = () => {
+    if (beganCheckout.current) return;
+    beganCheckout.current = true;
+    pixel.initiateCheckout({
+      value: subtotal,
+      numItems: qty,
+      currency: product.currency,
+      items: [{ item_id: product.id.toString(), item_name: product.name, price: unitPrice, quantity: qty }],
+      lines: stepLines(orderItems),
+      offer: offerToken,
+    });
+  };
+  const startedTyping = (e: FormEvent<HTMLFormElement>) => {
+    if (serverEventsOn() && isTextEntry(e.target as Element)) beginCheckout();
+  };
+
   // ── Abandoned Cart Recovery (same contract as checkout.tsx) ──
   // A valid phone starts the beacon; pack / size / qty changes re-send it;
   // page-leave flushes it. Funnels are single-product → a 1-line cart.
@@ -1426,12 +1448,12 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
     // funnels are single-product by design.
     const ga4Items = [{ item_id: product.id.toString(), item_name: product.name, price: unitPrice, quantity: qty }];
     try {
-      if (!beganCheckout.current) {
-        beganCheckout.current = true;
-        pixel.initiateCheckout({ value: subtotal, numItems: qty, currency: product.currency, items: ga4Items });
-        // The payment choice is made on this same form — same once-per-visit
-        // guard, so a failed submit's retry doesn't re-push it.
-        pixel.addPaymentInfo({ value: total, currency: product.currency, paymentType: payMethod, items: ga4Items });
+      beginCheckout();
+      // The payment choice is made on this same form — same once-per-visit
+      // guard, so a failed submit's retry doesn't re-push it.
+      if (!sentPaymentInfo.current) {
+        sentPaymentInfo.current = true;
+        pixel.addPaymentInfo({ value: total, currency: product.currency, paymentType: payMethod, items: ga4Items, lines: stepLines(orderItems), zone: zone?.code, offer: offerToken });
       }
       const orderRes = await submitOrder(input, orderIdempotencyKey(idemKey.current, {
         customer_phone: values.customer_phone,
@@ -1562,6 +1584,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
         contentIds: [product.id.toString()],
         items: ga4Items,
         metaEventId: orderRes.meta_event_id ?? null,
+        metaContents: orderRes.meta_contents ?? null,
         // Customer block for GTM — funnels collect no email, so that key is
         // simply absent from the push.
         customer: {
@@ -1688,7 +1711,7 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
     <section id="funnel-order" className="mx-auto max-w-2xl scroll-mt-4 rounded-2xl bg-white p-5 ring-1 ring-slate-200 sm:p-6">
       <RT as="h2" className="text-center text-lg font-bold text-slate-900" html={orderHeading} />
 
-      <form onSubmit={form.handleSubmit(onSubmit, onInvalid)} className="mt-4 space-y-4">
+      <form onSubmit={form.handleSubmit(onSubmit, onInvalid)} onInput={startedTyping} className="mt-4 space-y-4">
         {error && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
 
         {product.variants.length > 0 && (

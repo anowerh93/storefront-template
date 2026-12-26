@@ -518,6 +518,7 @@ export function OrderStatusPage({
         // Server-deterministic id on every path — pairs the fbq fire with
         // CAPI (and any event_id-mapped GTM Meta tag). No id → GA4-only.
         ...(eventId ? { metaEventId: eventId } : { ga4Only: true }),
+        metaContents: order.meta_contents ?? null,
         customer: {
           name: order.customer_name ?? null,
           phone: stash?.phone ?? null,

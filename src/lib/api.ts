@@ -66,6 +66,7 @@ import type { FreeDelivery, FreeDeliveryNow } from './free-delivery';
 import type { OfferData } from './offer';
 import { readReviewReceipt } from './review-photos';
 import { BELOW_MINIMUM_CODE, PRICING_VERSION } from './quantity-pricing';
+import { visitorId } from './server-events';
 
 const API_BASE = (import.meta.env.PUBLIC_API_BASE ?? '').replace(/\/$/, '');
 export const STOREFRONT_SLUG = import.meta.env.PUBLIC_STOREFRONT_SLUG ?? '';
@@ -577,8 +578,9 @@ export async function submitOrder(input: CreateOrderInput, idempotencyKey?: stri
     },
     // Every order says this build prices quantity tables (lib/quantity-
     // pricing): the API applies a product's table only then. One place, so
-    // the checkout, the funnel form and the offer page all send it.
-    body: JSON.stringify({ ...input, pricing_version: PRICING_VERSION }),
+    // the checkout, the funnel form and the offer page all send it. The
+    // visitor's id for Meta goes the same way (undefined = left out).
+    body: JSON.stringify({ ...input, pricing_version: PRICING_VERSION, visitor_id: visitorId() }),
     cache: 'no-store',
   });
   // Parse defensively: an HTML error page (502, maintenance) would make
