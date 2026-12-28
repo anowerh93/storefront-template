@@ -7,6 +7,7 @@ import { Header } from '../components/layout/header';
 import { Footer } from '../components/layout/footer';
 import { FunnelsOnlyFooter, FunnelsOnlyHeader } from '../components/layout/funnels-only-chrome';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
+import { siteHref, type Website } from '../lib/landing-domain';
 import { MessengerCTA } from '../components/layout/messenger-cta';
 import { Button, buttonVariants } from '../components/ui/button';
 import { OrderLookupForm } from '../components/order/order-lookup-form';
@@ -128,11 +129,6 @@ export function paymentReceivedLine(o: {
     : 'Thank you. Your advance is confirmed — the rest is due on delivery.';
 }
 
-// A landing-pages-only build has no catalogue, cart or account to link to:
-// its order page carries the shop's name and nothing else around the order.
-const PageHeader = FUNNELS_ONLY ? FunnelsOnlyHeader : Header;
-const PageFooter = FUNNELS_ONLY ? FunnelsOnlyFooter : Footer;
-
 /**
  * Astro+CF port: previously did its own `await getStorefront()` +
  * `await lookupOrder()`. Storefront meta now comes from the Astro page
@@ -154,6 +150,7 @@ export function OrderStatusPage({
   paymentCheck = false,
   meta,
   categories = [],
+  website,
 }: {
   orderNumber: string;
   phone?: string;
@@ -167,7 +164,15 @@ export function OrderStatusPage({
   meta: StorefrontMeta | null;
   /** Feeds the header's category menus. */
   categories?: Category[];
+  /** Set on a domain that opens landing pages only: where its website is. */
+  website?: Website | null;
 }) {
+  // A landing-pages-only build has no catalogue, cart or account to link to,
+  // and neither has a domain that opens landing pages only: the order page
+  // carries the shop's name and nothing else around the order.
+  const landingOnly = FUNNELS_ONLY || !!website;
+  const PageHeader = landingOnly ? FunnelsOnlyHeader : Header;
+  const PageFooter = landingOnly ? FunnelsOnlyFooter : Footer;
   const [order, setOrder] = useState<OrderResponse | null>(null);
   // Who is asking, as far as the SERVER can know: the ?phone= last-4, nobody
   // logged in. The two browser-only sources — the last-4 the order forms
@@ -590,7 +595,7 @@ export function OrderStatusPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [awaitingPayment, lateChecking, pollsExhausted, polls, orderNumber, phoneKey, authed]);
 
-  if (!meta) return <NotFoundPage />;
+  if (!meta) return <NotFoundPage website={website} />;
 
   // Guest with no phone → render the lookup form (identity verification).
   // A logged-in customer skips this (handled by the authed fetch above).
@@ -655,7 +660,7 @@ export function OrderStatusPage({
   }
 
   if (notFound || !order) {
-    return <NotFoundPage />;
+    return <NotFoundPage website={website} />;
   }
 
   return (
@@ -848,7 +853,7 @@ export function OrderStatusPage({
             <h1 className="text-2xl font-bold text-slate-900">Order #{order.order_number}</h1>
           )}
 
-          {acctNudge && !FUNNELS_ONLY && (
+          {acctNudge && !landingOnly && (
             <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
               You already have an account —{' '}
               <a href="/login" className="font-semibold text-brand-600 hover:underline">log in</a>{' '}
@@ -886,11 +891,11 @@ export function OrderStatusPage({
                 </a>
               )}
               {!FUNNELS_ONLY && (
-                <a href="/products">
+                <a href={siteHref(website, '/products')}>
                   <Button variant={retryOffer === 'failed' ? 'outline' : 'brand'} className="w-full sm:w-auto">Continue Shopping</Button>
                 </a>
               )}
-              {FUNNELS_ONLY ? null : authed ? (
+              {landingOnly ? null : authed ? (
                 <a href="/account">
                   <Button variant="outline" className="w-full sm:w-auto">My Orders</Button>
                 </a>

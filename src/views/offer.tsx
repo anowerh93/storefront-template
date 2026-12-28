@@ -11,7 +11,7 @@
  * src/lib/offer.ts offerDesign): those blocks are drawn at the offer's prices,
  * under a strip that always says when the offer ends and whether only listed
  * numbers can order. No design, or one this build cannot read = the simple
- * page below.
+ * page below, which alone carries the shop's own text (offer.page_text).
  *
  * Never the ordinary product: a link that is unknown, off, not started, ended,
  * used up, or no longer priced renders OfferEnded, nothing else.
@@ -20,8 +20,9 @@ import { useEffect } from 'react';
 import type { StorefrontMeta } from '../lib/types';
 import { formatBDT, discountPct } from '../lib/format';
 import { pixel } from '../lib/pixel';
+import { siteHref, type Website } from '../lib/landing-domain';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
-import { OFFER_COPY, bnDigits, offerAsFunnelProduct, offerDesign, offerEndsLabel, offerPriceIsFrom, type OfferData } from '../lib/offer';
+import { OFFER_COPY, bnDigits, offerAsFunnelProduct, offerDesign, offerEndsLabel, offerPageText, offerPriceIsFrom, type OfferData } from '../lib/offer';
 import { FunnelBlocks, OrderForm } from './funnel';
 
 export function OfferPage({
@@ -30,6 +31,7 @@ export function OfferPage({
   meta,
   visitorCountry = null,
   serverNow,
+  website,
 }: {
   offer: OfferData | null;
   token: string;
@@ -37,6 +39,8 @@ export function OfferPage({
   visitorCountry?: string | null;
   /** The server's clock when the page was made (ms). */
   serverNow: number;
+  /** Set on a domain that opens landing pages only: where its website is. */
+  website?: Website | null;
 }) {
   const product = offer ? offerAsFunnelProduct(offer) : null;
 
@@ -47,7 +51,7 @@ export function OfferPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product?.id]);
 
-  if (!offer || !product || !meta) return <OfferEnded />;
+  if (!offer || !product || !meta) return <OfferEnded website={website} />;
 
   const currency = product.currency;
   const regular = product.compare_at_price;
@@ -56,6 +60,7 @@ export function OfferPage({
   const fromPrice = offerPriceIsFrom(product);
   const preview = !!offer.preview;
   const design = offerDesign(offer);
+  const text = offerPageText(offer);
 
   if (design) {
     return (
@@ -108,6 +113,9 @@ export function OfferPage({
             {pct ? ` · ${bnDigits(pct)}${OFFER_COPY.pctOff}` : ''}
           </span>
           <h1 className="mt-3 text-2xl font-bold text-slate-900 sm:text-3xl">{product.name}</h1>
+          {text && (
+            <p className="mt-2 whitespace-pre-line text-slate-700 [overflow-wrap:anywhere]" data-offer-text>{text}</p>
+          )}
           <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="text-3xl font-extrabold text-brand-600" data-offer-price>
               {formatBDT(product.price, { currency })}
@@ -168,13 +176,13 @@ function PreviewBar({ state }: { state: string }) {
   );
 }
 
-export function OfferEnded() {
+export function OfferEnded({ website }: { website?: Website | null }) {
   return (
     <main className="mx-auto max-w-md px-4 py-24 text-center">
       <h1 className="text-2xl font-bold text-slate-900">{OFFER_COPY.endedTitle}</h1>
       <p className="mt-2 text-slate-600">{OFFER_COPY.endedBody}</p>
       {!FUNNELS_ONLY && (
-        <a href="/" className="mt-6 inline-block rounded-xl bg-brand-600 px-6 py-3 font-semibold text-white">
+        <a href={siteHref(website, '/')} className="mt-6 inline-block rounded-xl bg-brand-600 px-6 py-3 font-semibold text-white">
           {OFFER_COPY.endedHome}
         </a>
       )}

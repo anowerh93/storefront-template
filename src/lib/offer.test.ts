@@ -4,10 +4,13 @@ import {
   OFFER_COPY,
   offerAsFunnelProduct,
   offerDesign,
+  offerOptionWords,
+  offerPageText,
   offerPreview,
   offerPriceIsFrom,
   offerUrgency,
   offerTimeLeft,
+  offerToken,
   withoutOfferToken,
   type OfferData,
 } from './offer.ts';
@@ -179,5 +182,113 @@ test('the product the blocks are given carries the offer\'s prices only', () => 
 test('the token is taken out of the address an order reports, also beside a preview', () => {
   const token = 'aB3'.repeat(10) + 'xY';
   assert.equal(withoutOfferToken(`https://shop.example/offer/${token}`, token), 'https://shop.example/offer');
-  assert.ok(!withoutOfferToken(`https://shop.example/offer/${token}?preview=1-1-a#funnel-order`, token).includes(token));
+  assert.equal(withoutOfferToken(`https://shop.example/offer/${token}?preview=1-1-a#funnel-order`, token), 'https://shop.example/offer?preview=1-1-a');
+});
+
+const LONG = 'aB3'.repeat(10) + 'xY';
+
+test('either address of a link gives its token, the short one in small letters', () => {
+  assert.equal(offerToken(LONG), LONG);
+  for (const typed of ['eid-3kg', 'EID-3KG', 'Eid-3kg']) assert.equal(offerToken(typed), 'eid-3kg');
+  for (const code of ['k7m2p9xw', 'a123', '123a', 'a--b', '2-in-1', 'a'.repeat(30)]) assert.equal(offerToken(code), code);
+});
+
+test('one closing mark behind an address is not part of it', () => {
+  for (const mark of ['.', ',', ')', '!', '?', '।']) {
+    assert.equal(offerToken(`Eid-3kg${mark}`), 'eid-3kg', mark);
+    assert.equal(offerToken(LONG + mark), LONG, mark);
+    assert.equal(offerToken(`eid-3kg${mark}${mark}`), '', mark);
+    assert.equal(offerToken(mark), '', mark);
+  }
+  // The two that reach the page still written as an app encoded them.
+  for (const mark of ['%2C', '%2c', '%3F']) {
+    assert.equal(offerToken(`Eid-3kg${mark}`), 'eid-3kg', mark);
+    assert.equal(offerToken(LONG + mark), LONG, mark);
+  }
+  for (const bad of ['eid-3kg.%2C', 'eid-3kg%2F', 'eid-3kg%', '%2C', 'eid%2C3kg']) assert.equal(offerToken(bad), '', bad);
+});
+
+test('anything that is neither shape is not asked about', () => {
+  for (const bad of [
+    undefined, null, 7, ['eid-3kg'], '', 'abc', 'a'.repeat(31), LONG.slice(1), `${LONG}x`, '1234', '12-34', '-eid', 'eid-', 'eid_3kg',
+    'eid 3kg', 'eid-3kg\n', '\neid-3kg', 'ঈদ-৩কেজি', 'eid/3kg', '../meta', 'eid-3\u212Ag', 'eid%2D3kg', '-'.repeat(5000), '1-'.repeat(20000),
+  ]) {
+    assert.equal(offerToken(bad), '', JSON.stringify(bad)?.slice(0, 40));
+  }
+});
+
+test('the address an order reports is built without the token, whatever its words', () => {
+  const at = 'https://shop.example/offer';
+  const cases: [string, string, string | undefined][] = [
+    // The ending is a word of the host, or stands in capitals in the address.
+    ['https://shop.example/offer/shop', 'shop', at],
+    ['https://shop.example/offer/SHOP?utm_source=shop#shop', 'shop', `${at}?utm_source=shop`],
+    ['https://shop.example/offer/EID-3KG.', 'eid-3kg', at],
+    ['https://shop.example/offer/%65id-3kg/', 'eid-3kg', at],
+    ['https://shop.example:8443/offer/eid-3kg?a=1&b=2', 'eid-3kg', 'https://shop.example:8443/offer?a=1&b=2'],
+    [`https://shop.example/offer/${LONG}?x=${LONG}&y=1`, LONG, `${at}?x=&y=1`],
+    [`https://shop.example/offer/${LONG}?${LONG}`, LONG, at],
+    ['https://user:pass@shop.example/offer/eid-3kg', 'eid-3kg', at],
+    ['https://shop.example/', 'eid-3kg', 'https://shop.example/'],
+    ['not an address', 'eid-3kg', undefined],
+    ['about:blank', 'eid-3kg', undefined],
+    ['', 'eid-3kg', undefined],
+  ];
+  for (const [href, token, kept] of cases) assert.equal(withoutOfferToken(href, token), kept, href);
+});
+
+test('a landing page reports its address exactly as it is', () => {
+  for (const href of [
+    'https://shop.example/eid-offer?utm_source=fb&fbclid=A%20b#funnel-order', 'https://shop.example/offer/eid-3kg?x=1#y',
+    `https://shop.example/f/kettle?t=${LONG}`, 'HTTPS://Shop.Example/a//b/../c', 'not an address', '',
+  ]) {
+    assert.equal(withoutOfferToken(href), href);
+    assert.equal(withoutOfferToken(href, ''), href);
+  }
+});
+
+const row = (index: number, price: number | null, regular: number, over: object = {}) => ({
+  index, label: `Size: v${index}`, color: null, size: `v${index}`, weight: null, price, regular_price: regular, on_offer: price !== null,
+  stock: 3, in_stock: true, is_default: false, image_url: null, ...over,
+});
+const packs = (...variants: object[]) => offerAsFunnelProduct(offer(undefined, { product: product({ price: 900, regular_price: 1000, variants }) }));
+
+test('an option sold beside the offer keeps its ordinary price, is marked, and is never picked first', () => {
+  const p = packs(row(0, null, 350, { sell_price: 350, is_default: true }), row(1, 900, 1000), row(2, null, 700, { sell_price: 700 }))!;
+  assert.deepEqual(p.variants.map((v) => [v.index, v.price, v.compare_at_price, v.normal_price, v.is_default]), [
+    [0, 350, 350, true, false],
+    [1, 900, 1000, undefined, true],
+    [2, 700, 700, true, false],
+  ]);
+  // Neither the page's price nor its "from" speaks of them.
+  assert.equal(p.price, 900);
+  assert.equal(offerPriceIsFrom(p), false);
+  assert.equal(offerPriceIsFrom(packs(row(0, 900, 1000), row(1, 1800, 2000), row(2, null, 350, { sell_price: 350 }))!), true);
+});
+
+test('an option with no price to sell at stays out, and ordinary prices alone are no offer', () => {
+  for (const sell of [undefined, null, 0, -5, '350', NaN]) {
+    assert.deepEqual(packs(row(0, null, 350, { sell_price: sell }), row(1, 900, 1000))!.variants.map((v) => v.index), [1], String(sell));
+  }
+  // On the offer without a usable price: never sold at another one.
+  assert.deepEqual(packs(row(0, 0, 350, { sell_price: 350 }), row(1, 900, 1000))!.variants.map((v) => v.index), [1]);
+  assert.equal(packs(row(0, null, 350, { sell_price: 350 })), null);
+});
+
+test('one option is said in words, its list of sizes left to the size choice', () => {
+  const words = (over: object) => offerOptionWords({ ...row(0, 900, 1000), size: null, label: '—', compare_at_price: null, ...over } as never);
+  assert.equal(words({ weight: '3 KG' }), '3 KG');
+  assert.equal(words({ color: ' Red ', size: 'XL', weight: '3 KG' }), 'Red · XL · 3 KG');
+  assert.equal(words({ color: 'Red', size: 'M, L, XL' }), 'Red');
+  assert.equal(words({ size: 'M, L, XL', label: 'Size: M, L, XL' }), null);
+  for (const size of ['1,000 g', '১,০০০ গ্রাম']) assert.equal(words({ size, label: `Size: ${size}` }), size);
+  assert.equal(words({ label: 'Family pack' }), 'Family pack');
+  assert.equal(words({}), null);
+});
+
+test('the shop\'s text is a text or nothing', () => {
+  const text = (page_text: unknown) => offerPageText(offer(undefined, { page_text }));
+  assert.equal(text('Eid <b>offer</b>\nশুধু ৩ দিন'), 'Eid <b>offer</b>\nশুধু ৩ দিন');
+  assert.equal(offerPageText(offer()), null);
+  for (const none of [null, undefined, '', ' \n ', 5, ['x'], { a: 1 }]) assert.equal(text(none), null);
 });

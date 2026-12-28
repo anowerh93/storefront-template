@@ -28,6 +28,12 @@ export type StorefrontMeta = {
    * payloads that predate the field.
    */
   public_url?: string | null;
+  /**
+   * Only for a shop whose own domain opens its landing pages alone
+   * (lib/landing-domain.ts): `url` = that domain, `front` = the landing page
+   * its "/" leads to. A landing-pages-only shop may have `front` alone.
+   */
+  landing?: { url: string | null; front: string | null } | null;
   name: string;
   /** Short phrase after the site title in the homepage <title>; description fallback. */
   tagline?: string | null;
@@ -578,6 +584,9 @@ export type ProductVariant = {
   // category's), the better of the two (myapp FreeDelivery::variantValue).
   // Absent from an API older than the per-variant setting: read the product's.
   free_delivery?: 'all' | 'inside_city' | null;
+  // Only on a private offer page (lib/offer): not on the offer, sold there at
+  // its ordinary price, and marked so in the picker.
+  normal_price?: true;
 };
 
 // Matches StorefrontController::reviewPayload() exactly — the previous

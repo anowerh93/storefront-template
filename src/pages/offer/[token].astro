@@ -1,13 +1,14 @@
 ---
 /**
- * A private offer link: /offer/<token> (src/lib/offer.ts, views/offer.tsx).
+ * A private offer link: /offer/<token>, or its short address /offer/eid-3kg
+ * (src/lib/offer.ts, views/offer.tsx).
  *
  * SSR per request (prerender:false) and never edge-cached (getOffer passes
  * cache:false; the API answers no-store): the shop can turn a link off or it
  * can run out at any minute. Always noindex, and the token is never written
  * into a canonical, og:url or JSON-LD (Base `privateAddress`).
  *
- * A token that is not the API's shape is not asked about. An unknown token
+ * A token of neither shape (offerToken) is not asked about. An unknown token
  * (404), a link that has ended (410) or any other failure renders "This offer
  * has ended" — never the ordinary product page. A closed shop renders Base's
  * ShopClosed, as everywhere.
@@ -23,12 +24,12 @@ export const prerender = false;
 
 import Base from '../../layouts/Base.astro';
 import { ApiError, getOffer, getStorefrontGated, type StorefrontGate } from '../../lib/api';
-import { isOfferToken, offerDesign, offerPreview, type OfferData } from '../../lib/offer';
+import { offerDesign, offerPreview, offerToken, type OfferData } from '../../lib/offer';
 import { visitorCountry } from '../../lib/geo';
+import { websiteFor, withoutPreview } from '../../lib/landing-domain';
 import { OfferPage } from '../../views/offer';
 
-const raw = Astro.params.token;
-const token = isOfferToken(raw) ? raw : '';
+const token = offerToken(Astro.params.token);
 const country = visitorCountry(Astro.request);
 let ended = false;
 
@@ -57,8 +58,10 @@ Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow');
 
 const bengali = offer !== null && offerDesign(offer)?.font === 'bengali';
 const serverNow = Date.now();
+// "Go home" leads to the website from a domain that opens landing pages only.
+const website = websiteFor(Astro.url.hostname, gate.meta, withoutPreview(Astro.url.search));
 ---
 
 <Base title={offer?.product?.name ?? 'অফারটি শেষ হয়েছে'} noindex={true} privateAddress={true} gate={gate} bengaliFont={bengali} tracking={!offer?.preview}>
-  <OfferPage client:load offer={offer} token={token} meta={gate.meta} visitorCountry={country} serverNow={serverNow} />
+  <OfferPage client:load offer={offer} token={token} meta={gate.meta} visitorCountry={country} serverNow={serverNow} website={website} />
 </Base>

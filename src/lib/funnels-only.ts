@@ -9,10 +9,12 @@
  *   - the funnel at /{slug}, and the /f/{slug} redirect to it;
  *   - the order page /order/{number} (thank-you, tracking, payment return);
  *   - /api/e, where a page hands on its shopping steps (lib/server-events.ts);
+ *   - /api/front, the front page of a domain (lib/landing-domain.ts);
  *   - robots.txt and the icons (/favicon.ico, /icon-{48,96,192,512}.png,
  *     /apple-touch-icon.png);
  *   - "/", as a page with the shop's name and the head it configured
  *     (src/funnels-only/root.astro): Google and Bing verify a domain there.
+ *     A shop that picked a landing page for "/" gets a forward to it instead.
  * Every other route answers a plain 404 (src/middleware.ts). The catalogue
  * pages are never prerendered either (astro.config.mjs), so a build makes no
  * catalogue call.
@@ -38,6 +40,7 @@ export const FUNNELS_ONLY_ROUTES: readonly string[] = [
   '/f/[slug]',
   '/order/[number]',
   '/api/e',
+  '/api/front',
   '/robots.txt',
   '/favicon.ico',
   '/icon-48.png',
