@@ -70,6 +70,7 @@ import {
   type PlacedOrder,
 } from '../components/order/checkout-extras';
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
+import { siteHref, type Website } from '../lib/landing-domain';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
 import { OFFER_COPY, bnDigits, offerOptionWords, offerPriceIsFrom, offerRefusalText, offerTimeLeft, offerUrgency, withoutOfferToken } from '../lib/offer';
 import {
@@ -164,11 +165,14 @@ export function FunnelPage({
   funnel,
   meta,
   visitorCountry = null,
+  website,
 }: {
   funnel: FunnelData | null;
   meta: StorefrontMeta | null;
   /** Cloudflare's country for this visitor (src/lib/geo.ts), null = unknown. */
   visitorCountry?: string | null;
+  /** Set on a domain that opens landing pages only: where its website is. */
+  website?: Website | null;
 }) {
   useEffect(() => {
     if (funnel?.product) {
@@ -176,7 +180,7 @@ export function FunnelPage({
     }
   }, [funnel]);
 
-  if (!funnel || !meta) return <NotFound meta={meta} />;
+  if (!funnel || !meta) return <NotFound website={website} />;
 
   return (
     <FunnelBlocks
@@ -185,6 +189,7 @@ export function FunnelPage({
       relatedProducts={funnel.related_products ?? []}
       meta={meta}
       visitorCountry={visitorCountry}
+      website={website}
     />
   );
 }
@@ -212,6 +217,7 @@ export function FunnelBlocks({
   meta,
   visitorCountry,
   offer,
+  website,
 }: {
   config: FunnelBlockConfig;
   product: FunnelProduct;
@@ -219,6 +225,7 @@ export function FunnelBlocks({
   meta: StorefrontMeta;
   visitorCountry: string | null;
   offer?: OfferSkin;
+  website?: Website | null;
 }) {
   const order = config.section_order ?? [];
   const fontClass = config.font === 'bengali' ? 'funnel-font-bn' : '';
@@ -279,7 +286,7 @@ export function FunnelBlocks({
         // Optional chain: payloads cached before this block existed lack the key.
         // The resolved cards ride on the top-level payload, not in config.
         const rp = config.related_products;
-        return rp?.visible && relatedProducts.length ? <RelatedProducts heading={rp.heading} products={relatedProducts} btn={btn} /> : null;
+        return rp?.visible && relatedProducts.length ? <RelatedProducts heading={rp.heading} products={relatedProducts} btn={btn} website={website} /> : null;
       }
       default:
         return null;
@@ -1023,7 +1030,7 @@ function TrustBadges({ items }: { items: { icon: string; title: string }[] }) {
 // Cross-sell row at the bottom of the funnel: the merchant's hand-picked
 // products (resolved server-side, in pick order). Each card links to that
 // product's own storefront page — the funnel stays single-focus above.
-function RelatedProducts({ heading, products, btn }: { heading: string; products: ProductCard[]; btn: BtnTheme }) {
+function RelatedProducts({ heading, products, btn, website }: { heading: string; products: ProductCard[]; btn: BtnTheme; website?: Website | null }) {
   return (
     <section>
       <RT as="h2" className="mb-4 text-center text-xl font-bold text-slate-900 sm:text-2xl" html={heading || 'You may also like'} />
@@ -1033,7 +1040,7 @@ function RelatedProducts({ heading, products, btn }: { heading: string; products
           return (
             <a
               key={p.id}
-              href={`/products/${p.slug}`}
+              href={siteHref(website, `/products/${p.slug}`)}
               className="group flex flex-col overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200 transition hover:shadow-lg hover:ring-brand-300"
             >
               <div className="relative aspect-square overflow-hidden bg-slate-50">
@@ -1981,12 +1988,12 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   );
 }
 
-function NotFound({ meta }: { meta: StorefrontMeta | null }) {
+function NotFound({ website }: { website?: Website | null }) {
   return (
     <main className="mx-auto max-w-md px-4 py-24 text-center">
       <h1 className="text-2xl font-bold text-slate-900">Page not found</h1>
       <p className="mt-2 text-slate-600">This page doesn't exist or is no longer available.</p>
-      {!FUNNELS_ONLY && <a href="/" className="mt-6 inline-block rounded-xl bg-brand-600 px-6 py-3 font-semibold text-white">Go home</a>}
+      {!FUNNELS_ONLY && <a href={siteHref(website, '/')} className="mt-6 inline-block rounded-xl bg-brand-600 px-6 py-3 font-semibold text-white">Go home</a>}
     </main>
   );
 }

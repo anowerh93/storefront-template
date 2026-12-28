@@ -16,6 +16,7 @@ import ShopClosed from '../components/layout/shop-closed.astro';
 import { brandCssVars } from '../lib/theme';
 import { CDN_HOST } from '../lib/img';
 import { isMirrorHost, MIRROR_HOST_SUFFIXES } from '../lib/mirror';
+import { domainOrigin } from '../lib/landing-domain';
 import { pixelBoot } from '../lib/server-events';
 import { FUNNELS_ONLY_ROOT_ROUTE } from '../lib/funnels-only';
 import { iconLinks, touchIconLink } from '../lib/site-icon';
@@ -199,8 +200,10 @@ const canonical =
 // that has one (a share card is not a search signal, so noindex, discourage
 // and a mirror host do not drop it the way they drop the canonical). Only the
 // pathname comes from Astro.url: prerendered pages render with a localhost
-// origin at build time.
-const ogUrl = canonicalBase && !privateAddress ? canonicalBase + canonicalPath : null;
+// origin at build time. A page opened on a domain that opens landing pages
+// only names that domain: the shared link is the shop's own.
+const ogBase = domainOrigin(Astro.url, meta) ?? canonicalBase;
+const ogUrl = ogBase && !privateAddress ? ogBase + canonicalPath : null;
 
 // Runtime mirror check for PRERENDERED pages: the static HTML is byte-equal
 // on every host, so the noindex decision must happen in the browser (Google

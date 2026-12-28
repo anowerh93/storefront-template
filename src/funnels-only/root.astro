@@ -10,16 +10,26 @@
  * links, no catalogue, no API call beyond the store's meta. It is never
  * indexed.
  *
+ * A shop that picked a landing page for "/" (meta.landing.front) gets a
+ * forward to it, the visitor's query along (src/lib/landing-domain.ts). The
+ * verification tags are on every landing page too.
+ *
  * Lives outside src/pages: astro.config.mjs injects it, as
  * FUNNELS_ONLY_ROOT_ROUTE, only into a flagged build, and src/middleware.ts
  * rewrites "/" to it. A full website build never sees this file.
  */
 import Base from '../layouts/Base.astro';
 import { getStorefrontGated } from '../lib/api';
+import { forwardOnce, frontPath } from '../lib/landing-domain';
 import { FunnelsOnlyFooter, FunnelsOnlyHeader } from '../components/layout/funnels-only-chrome';
 
 const gate = await getStorefrontGated();
 const meta = gate.meta;
+
+const front = frontPath(meta, Astro.url.search);
+if (front) {
+  return forwardOnce(front);
+}
 ---
 
 <Base title={meta?.name} gate={gate} noindex={true}>

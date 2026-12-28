@@ -22,6 +22,7 @@ import type { Category } from '../../lib/types';
 import { getCategories, getStorefrontGated } from '../../lib/api';
 import { OrderStatusPage } from '../../views/order-status';
 import { FUNNELS_ONLY } from '../../lib/funnels-only';
+import { websiteFor } from '../../lib/landing-domain';
 
 const orderNumber = Astro.params.number ?? '';
 const phone = Astro.url.searchParams.get('phone') ?? undefined;
@@ -45,10 +46,14 @@ const [gate, categories] = await Promise.all([
   FUNNELS_ONLY ? Promise.resolve([] as Category[]) : getCategories().catch((): Category[] => []),
 ]);
 const meta = gate.meta;
+
+// On a domain that opens landing pages only: the short header and footer, and
+// links to the website. Without this page's query, which holds phone digits.
+const website = websiteFor(Astro.url.hostname, meta);
 ---
 
 <Base title={`Order #${orderNumber}`} gate={gate} noindex={true}>
-  <OrderStatusPage categories={categories}
+  <OrderStatusPage categories={website ? [] : categories}
     client:load
     orderNumber={orderNumber}
     phone={phone}
@@ -56,5 +61,6 @@ const meta = gate.meta;
     accountExists={accountExists}
     paymentCheck={paymentCheck}
     meta={meta}
+    website={website}
   />
 </Base>

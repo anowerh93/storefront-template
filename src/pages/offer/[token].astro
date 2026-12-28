@@ -26,6 +26,7 @@ import Base from '../../layouts/Base.astro';
 import { ApiError, getOffer, getStorefrontGated, type StorefrontGate } from '../../lib/api';
 import { offerDesign, offerPreview, offerToken, type OfferData } from '../../lib/offer';
 import { visitorCountry } from '../../lib/geo';
+import { websiteFor, withoutPreview } from '../../lib/landing-domain';
 import { OfferPage } from '../../views/offer';
 
 const token = offerToken(Astro.params.token);
@@ -57,8 +58,10 @@ Astro.response.headers.set('X-Robots-Tag', 'noindex, nofollow');
 
 const bengali = offer !== null && offerDesign(offer)?.font === 'bengali';
 const serverNow = Date.now();
+// "Go home" leads to the website from a domain that opens landing pages only.
+const website = websiteFor(Astro.url.hostname, gate.meta, withoutPreview(Astro.url.search));
 ---
 
 <Base title={offer?.product?.name ?? 'অফারটি শেষ হয়েছে'} noindex={true} privateAddress={true} gate={gate} bengaliFont={bengali} tracking={!offer?.preview}>
-  <OfferPage client:load offer={offer} token={token} meta={gate.meta} visitorCountry={country} serverNow={serverNow} />
+  <OfferPage client:load offer={offer} token={token} meta={gate.meta} visitorCountry={country} serverNow={serverNow} website={website} />
 </Base>

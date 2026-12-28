@@ -16,9 +16,11 @@ export const onRequest = defineMiddleware((context, next) => {
   }
 
   // "/" answers with the shop's name and its configured head (the domain
-  // verification tags), never the homepage, which calls the catalogue.
+  // verification tags), never the homepage, which calls the catalogue. The
+  // query goes along: a rewrite drops it, and an ad's visitor may be forwarded
+  // from there to a landing page.
   if (context.routePattern === '/') {
-    return next(FUNNELS_ONLY_ROOT_ROUTE);
+    return next(FUNNELS_ONLY_ROOT_ROUTE + context.url.search);
   }
 
   return new Response('Not found\n', {
