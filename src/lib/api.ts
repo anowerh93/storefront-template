@@ -1145,6 +1145,12 @@ export async function logoutCustomer(): Promise<void> {
   clearToken();
 }
 
+/**
+ * For the account page only. Never fill an order form from it: nobody confirms
+ * an account's e-mail, so it can be a stranger's (whoever registered the number
+ * first), and the order mail, with name, address and items, would go to them.
+ * Pinned by order-form-email.test.ts.
+ */
 export async function getAccount(): Promise<Customer> {
   const json = await authFetch<{ data: Customer }>('/customer/me');
   return json.data;
