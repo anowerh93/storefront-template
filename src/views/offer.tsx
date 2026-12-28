@@ -20,8 +20,8 @@ import { useEffect } from 'react';
 import type { StorefrontMeta } from '../lib/types';
 import { formatBDT, discountPct } from '../lib/format';
 import { pixel } from '../lib/pixel';
-import { FUNNELS_ONLY } from '../lib/funnels-only';
 import { siteHref, type Website } from '../lib/landing-domain';
+import { FUNNELS_ONLY } from '../lib/funnels-only';
 import { OFFER_COPY, bnDigits, offerAsFunnelProduct, offerDesign, offerEndsLabel, offerPriceIsFrom, type OfferData } from '../lib/offer';
 import { FunnelBlocks, OrderForm } from './funnel';
 

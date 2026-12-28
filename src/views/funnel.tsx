@@ -70,8 +70,8 @@ import {
   type PlacedOrder,
 } from '../components/order/checkout-extras';
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
-import { FUNNELS_ONLY } from '../lib/funnels-only';
 import { siteHref, type Website } from '../lib/landing-domain';
+import { FUNNELS_ONLY } from '../lib/funnels-only';
 import { OFFER_COPY, bnDigits, offerPriceIsFrom, offerRefusalText, offerTimeLeft, offerUrgency, withoutOfferToken } from '../lib/offer';
 import {
   AMOUNT_CHANGED_CODE,
