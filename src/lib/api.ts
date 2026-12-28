@@ -63,7 +63,9 @@ import type {
 } from './types';
 import { homepageProductIds } from './home-data';
 import type { FreeDelivery, FreeDeliveryNow } from './free-delivery';
+import { FUNNELS_ONLY } from './funnels-only';
 import type { OfferData } from './offer';
+import { orderLoginHeader } from './order-login';
 import { readReviewReceipt } from './review-photos';
 import { BELOW_MINIMUM_CODE, PRICING_VERSION } from './quantity-pricing';
 import { visitorId } from './server-events';
@@ -575,6 +577,10 @@ export async function submitOrder(input: CreateOrderInput, idempotencyKey?: stri
       Accept: 'application/json',
       ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       ...(input.cf_turnstile_response ? { 'cf-turnstile-response': input.cf_turnstile_response } : {}),
+      // A signed-in shopper's order goes into their account (lib/order-login).
+      // Added here and not through authFetch: an order goes out with or
+      // without a login, and what the API answers it says nothing about one.
+      ...orderLoginHeader(getToken(), FUNNELS_ONLY),
     },
     // Every order says this build prices quantity tables (lib/quantity-
     // pricing): the API applies a product's table only then. One place, so
@@ -928,14 +934,18 @@ export async function submitReview(
  */
 const TOKEN_KEY = `sf_token_${STOREFRONT_SLUG}`;
 
-/** SSR-safe: there's no `window`/`localStorage` during Astro build or on the edge. */
+/**
+ * SSR-safe: there's no `window`/`localStorage` during Astro build or on the
+ * edge. Call it inside a try: with storage blocked, some browsers throw on
+ * reading `window.localStorage` itself, and an order asks for the login too.
+ */
 function hasStorage(): boolean {
   return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
 }
 
 export function getToken(): string | null {
-  if (!hasStorage()) return null;
   try {
+    if (!hasStorage()) return null;
     return window.localStorage.getItem(TOKEN_KEY);
   } catch {
     return null;
@@ -943,8 +953,8 @@ export function getToken(): string | null {
 }
 
 export function setToken(token: string): void {
-  if (!hasStorage()) return;
   try {
+    if (!hasStorage()) return;
     window.localStorage.setItem(TOKEN_KEY, token);
   } catch {
     // private-mode / quota — nothing we can do; the session just won't persist.
@@ -952,8 +962,8 @@ export function setToken(token: string): void {
 }
 
 export function clearToken(): void {
-  if (!hasStorage()) return;
   try {
+    if (!hasStorage()) return;
     window.localStorage.removeItem(TOKEN_KEY);
   } catch {
     // ignore
@@ -972,7 +982,9 @@ export class UnauthenticatedError extends Error {
  * Authenticated browser fetch. Adds the bearer token, skips all caching (every
  * call is per-customer, live data), and parses defensively the same way as
  * submitOrder. On 401 it clears the stored token and throws
- * UnauthenticatedError so the caller can bounce to /login.
+ * UnauthenticatedError so the caller can bounce to /login. Any other refusal
+ * is an ApiError: its status tells "this account has no such order" (404)
+ * from "the API is busy".
  */
 async function authFetch<T>(
   path: string,
@@ -1001,7 +1013,11 @@ async function authFetch<T>(
   const json = await res.json().catch(() => null);
   if (!res.ok) {
     const msg = json?.error?.message ?? json?.message ?? 'Something went wrong. Please try again.';
-    throw new Error(msg);
+    throw new ApiError(
+      String(msg),
+      res.status,
+      typeof json?.error?.code === 'string' ? json.error.code : undefined,
+    );
   }
   // `unwrap: false` style handled by the caller — return the whole envelope so
   // list endpoints can read `meta` too.

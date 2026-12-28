@@ -32,6 +32,7 @@ import {
 } from '../components/order/checkout-extras';
 import { formatBDT } from '../lib/format';
 import { MANUAL_CHECK_NOTE, manualCheckPending } from '../lib/manual-full';
+import { PAY_OVERDUE_TEXT, PAY_OVERDUE_TITLE, paymentOverdue } from '../lib/pay-overdue';
 import { NotFoundPage } from './not-found';
 import type { Category, OrderResponse, StorefrontMeta } from '../lib/types';
 
@@ -300,20 +301,30 @@ export function OrderStatusPage({
           // A throttled (429) or erroring (5xx) lookup is NOT "order not
           // found" — the order exists and may already be paid. Only a real
           // 404 (wrong number/phone) gets the not-found page.
-          if (err instanceof ApiError && err.status !== 404) setLoadFailed(true);
-          else setNotFound(true);
+          // No answer at all (the connection dropped) is not a 404 either.
+          if (err instanceof ApiError && err.status === 404) setNotFound(true);
+          else setLoadFailed(true);
         })
         .finally(() => { if (!cancelled) setLoading(false); });
     } else if (authed) {
       setLoading(true);
       getMyOrder(orderNumber)
-        .then((res) => { if (!cancelled) setOrder(res); })
+        .then((res) => { if (!cancelled) { setOrder(res); setLoadFailed(false); } })
         .catch((err) => {
           if (cancelled) return;
           // Token died mid-session → drop the authed flag so we fall through
-          // to the guest lookup form instead of a hard 404.
-          if (err instanceof UnauthenticatedError) { setAuthed(false); setLoading(false); return; }
-          setNotFound(true);
+          // to the guest lookup form instead of a hard 404. The same when the
+          // account does not know this order (404): it can still be this
+          // shopper's — placed as a guest, or with another phone number — and
+          // the last 4 digits of that number open it. A number that is no
+          // order at all is answered by that form.
+          if (err instanceof UnauthenticatedError || (err instanceof ApiError && err.status === 404)) {
+            setAuthed(false);
+            setLoading(false);
+            return;
+          }
+          // Throttled, a 5xx, no network: says nothing about the order.
+          setLoadFailed(true);
         })
         .finally(() => { if (!cancelled) setLoading(false); });
     }
@@ -381,6 +392,17 @@ export function OrderStatusPage({
     pollsExhausted,
   });
   const lateChecking = late === 'checking';
+
+  // Still unpaid long after it was placed, and nothing on this page's address
+  // says the money was taken: it is not being "confirmed" any more. The clock
+  // is read on each render: a page whose polls have ended says it on the next
+  // load.
+  const overdue = paymentOverdue({
+    awaitingPayment,
+    hint: returnHint,
+    placedAt: order?.placed_at,
+    now: Date.now(),
+  });
 
   // A ladder begins: note when, and which one it is — a reload of this tab
   // then takes it up from there (`polls` above) instead of starting another.
@@ -758,12 +780,16 @@ export function OrderStatusPage({
           ) : awaitingPayment ? (
             <div className="flex items-center gap-4 rounded-2xl bg-white ring-1 ring-amber-200 p-5 sm:p-6 shadow-sm">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-amber-400 text-white">
-                <Loader2 className="h-6 w-6 animate-spin" />
+                {overdue ? <Clock className="h-6 w-6" /> : <Loader2 className="h-6 w-6 animate-spin" />}
               </div>
               <div>
-                <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">Confirming your payment…</h1>
+                <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
+                  {overdue ? PAY_OVERDUE_TITLE : 'Confirming your payment…'}
+                </h1>
                 <p className="mt-0.5 text-sm text-slate-500">
-                  {pollsExhausted
+                  {overdue
+                    ? PAY_OVERDUE_TEXT
+                    : pollsExhausted
                     ? 'This is taking longer than usual. If you completed the payment, this page will update once it’s confirmed — you can also refresh in a few minutes.'
                     : 'This usually takes a few seconds. Keep this page open — it updates automatically.'}
                 </p>

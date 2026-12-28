@@ -967,45 +967,34 @@ export function isTextEntry(
  *  well inside the hour after which the API's reaper cancels an unpaid order. */
 export const PAY_PAUSE_REUSE_MS = 10 * 60 * 1000;
 
-/** A pause the shopper stepped back from (PAY_PAUSE_BACK_LABEL), kept with the
- *  order it was for, how that order is paid and when the link was issued. */
+/**
+ * A pause the shopper stepped back from (PAY_PAUSE_BACK_LABEL), kept with the
+ * order it was for, how that order is paid and when the link was issued.
+ *
+ * Both order forms drop it BEFORE every request they send. The order API may
+ * give the unpaid order up for the one it is asked to place — the same cart
+ * sent again, whichever way it is paid — in a single transaction, and it has
+ * done so even when the answer is lost on the way back, or is an error about
+ * the NEW order (its gateway would not start). The held link still opens the
+ * gateway for the cancelled order: offered once more, the money would land on
+ * a dead order. An answer that carries a link for the form as it stands holds
+ * a new one. The old link comes back only on an answer that says nothing was
+ * given up: 409 'payment_unresolved', and those of heldOrderStands().
+ */
 export type HeldPay = { sig: string; at: number; method: PaymentMethod; pause: PayPause };
 
 /**
  * Stepping back only hides the pause. Pressed again with NOTHING changed,
  * the pay button offers the same link — without a request. Asking the server
  * instead is right only inside its 90-second dedup window: after it the same
- * press places a second order beside the first (which keeps its stock until
- * the reaper), or is refused as out of stock by the shopper's own first order.
+ * press places a second order, and the first is given up for it — or stays
+ * beside it, holding its stock, when its gateway could not be asked.
  * Anything changed, or the link too old → null: the server is asked.
  */
 export function heldPauseFor(held: HeldPay | null, sig: string, now: number): PayPause | null {
   if (!held || held.sig !== sig) return null;
   const age = now - held.at;
   return age >= 0 && age < PAY_PAUSE_REUSE_MS ? held.pause : null;
-}
-
-/**
- * What is left of the held link once a request for `method` is about to leave
- * the page. Asking for the same cart with ANOTHER payment method is the one
- * request that makes the order API give the unpaid order up: it cancels it
- * and places the new one in a single transaction — and it has done so even
- * when the answer is lost on the way back, or is an error about the NEW order
- * (its gateway would not start). The held link still opens the gateway for
- * the cancelled order, and back on the first method the form's signature
- * matches it again: the box would offer that link without asking anyone, and
- * the money would land on a dead order. So it is dropped BEFORE the request,
- * whatever the answer turns out to be; an answer that carries a link for the
- * form as it stands arms a new one.
- *
- * The same method keeps it: that request can only replay the order or place
- * another beside it (other items, another phone) — the order the link pays
- * for is still waiting either way, and the link is the shopper's way back to
- * it when that request fails. Should the API ever give an unpaid order up for
- * anything else (an items or address edit), this must drop on that too.
- */
-export function heldPayForSend(held: HeldPay | null, method: PaymentMethod): HeldPay | null {
-  return held !== null && held.method === method ? held : null;
 }
 
 /** Shopper-facing error for a rejected / unstartable payment, never naming a

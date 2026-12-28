@@ -122,11 +122,26 @@ const noopStorage: StateStorage = {
   setItem: () => {},
   removeItem: () => {},
 };
-const storage = createJSONStorage<{ items: CartLine[] }>(() =>
-  typeof window !== 'undefined' && typeof window.localStorage !== 'undefined'
-    ? window.localStorage
-    : noopStorage,
-);
+// Blocked storage: some browsers throw on reading `window.localStorage` itself,
+// some have none, and a full one throws on writing. Left to throw, `persist`
+// sets no store up at all and every page with the header went blank, or "Add to
+// cart" did nothing; now the cart lasts for the page.
+const quiet = <T>(run: () => T, otherwise: T): T => {
+  try {
+    return run();
+  } catch {
+    return otherwise;
+  }
+};
+const storage = createJSONStorage<{ items: CartLine[] }>(() => {
+  const local = quiet(() => (typeof window === 'undefined' ? null : window.localStorage), null);
+  if (!local) return noopStorage;
+  return {
+    getItem: (name) => quiet(() => local.getItem(name), null),
+    setItem: (name, value) => quiet(() => local.setItem(name, value), undefined),
+    removeItem: (name) => quiet(() => local.removeItem(name), undefined),
+  };
+});
 
 export const useCart = create<CartState>()(
   persist(

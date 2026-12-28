@@ -31,6 +31,7 @@ import {
 import { mintEventId, pixel } from '../lib/pixel';
 import { stepLines } from '../lib/server-events';
 import { deviceHint, deviceId } from '../lib/device';
+import { heldOrderStands } from '../lib/held-pay';
 import { Header } from '../components/layout/header';
 import { Footer } from '../components/layout/footer';
 import {
@@ -41,7 +42,6 @@ import {
   PaymentMethodPicker,
   advanceAmountFor,
   heldPauseFor,
-  heldPayForSend,
   isOnlineMethod,
   isPaymentRefusal,
   isTextEntry,
@@ -725,13 +725,12 @@ export function CheckoutPage({
       setPayConfirm(held);
       return;
     }
-    // The server is about to be asked. If that is for another payment method
-    // than the held link's order, the server gives that order up for it —
-    // whatever then becomes of the answer — so the link goes first (see
-    // heldPayForSend). Below the check above: an unchanged press never gets
-    // here.
+    // The server is about to be asked, and it gives the held link's unpaid
+    // order up for a new one — whatever then becomes of the answer — so the
+    // link goes first (see HeldPay). Below the check above: an unchanged
+    // press never gets here.
     const heldBefore = heldPay.current;
-    heldPay.current = heldPayForSend(heldPay.current, payMethod);
+    heldPay.current = null;
     inflight.current = true;
     setSubmitting(true);
     setError(null);
@@ -961,6 +960,9 @@ export function CheckoutPage({
       if (!isExpress) clearCart();
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Something went wrong. Please try again.';
+      // Refused before anything was placed: the unpaid order still stands,
+      // and with it the link the shopper had stepped back from.
+      if (e instanceof ApiError && heldOrderStands(e.status, e.code)) heldPay.current = heldBefore;
       // An earlier online payment for this cart is still being checked (409
       // payment_unresolved): nothing was placed, nothing cancelled. Lock the
       // button for as long as the API asks — until then every press is
