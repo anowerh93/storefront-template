@@ -578,6 +578,9 @@ export type ProductVariant = {
   // category's), the better of the two (myapp FreeDelivery::variantValue).
   // Absent from an API older than the per-variant setting: read the product's.
   free_delivery?: 'all' | 'inside_city' | null;
+  // Only on a private offer page (lib/offer): not on the offer, sold there at
+  // its ordinary price, and marked so in the picker.
+  normal_price?: true;
 };
 
 // Matches StorefrontController::reviewPayload() exactly — the previous
