@@ -71,7 +71,7 @@ import {
 } from '../components/order/checkout-extras';
 import { WHATSAPP_INVALID, isBlankWhatsApp, normalizeWhatsApp } from '../lib/whatsapp';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
-import { OFFER_COPY, bnDigits, offerPriceIsFrom, offerRefusalText, offerTimeLeft, offerUrgency, withoutOfferToken } from '../lib/offer';
+import { OFFER_COPY, bnDigits, offerOptionWords, offerPriceIsFrom, offerRefusalText, offerTimeLeft, offerUrgency, withoutOfferToken } from '../lib/offer';
 import {
   AMOUNT_CHANGED_CODE,
   manualClaim,
@@ -1148,6 +1148,9 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
   // "Color: Maroon · Size: M, L, XL" label — the size range is the separate
   // "Choose size" chips' job.
   const optionCaptions = optionNames(product.variants);
+  // One option on an offer page is nothing to choose: it is said in words.
+  const onlyOption = offerToken && product.variants.length === 1 ? product.variants[0] : null;
+  const onlyOptionWords = onlyOption && offerOptionWords(onlyOption);
   const [sizeChoice, setSizeChoice] = useState<string | null>(null);
   useEffect(() => setSizeChoice(null), [variantIdx]);
   const sizeMissing = sizeOpts.length > 0 && !sizeChoice;
@@ -1714,7 +1717,11 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
       <form onSubmit={form.handleSubmit(onSubmit, onInvalid)} onInput={startedTyping} className="mt-4 space-y-4">
         {error && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
 
-        {product.variants.length > 0 && (
+        {onlyOptionWords && (
+          <p data-offer-option className="text-center text-base font-semibold text-slate-900 [overflow-wrap:anywhere]">{onlyOptionWords}</p>
+        )}
+
+        {product.variants.length > 0 && !onlyOption && (
           <div>
             <Label>{product.variants.length > 1 ? 'Choose your pack' : 'Option'}</Label>
             <div className="mt-1.5 grid gap-2">
@@ -1732,7 +1739,10 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
                       <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${selected ? 'border-brand-500' : 'border-slate-300'}`}>
                         {selected && <span className="h-2 w-2 rounded-full bg-brand-500" />}
                       </span>
-                      <span className="text-sm font-semibold text-slate-900">{optionCaptions[i]}</span>
+                      <span className="text-sm font-semibold text-slate-900">
+                        {optionCaptions[i]}
+                        {v.normal_price && <span data-normal-price className="mt-0.5 block text-xs font-medium text-amber-700">{OFFER_COPY.normalPrice}</span>}
+                      </span>
                     </span>
                     {!priceTable && <span className="shrink-0 text-right">
                       <span className="block">

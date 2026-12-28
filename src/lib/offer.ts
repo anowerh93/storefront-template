@@ -1,16 +1,19 @@
 /**
  * Private offer links (myapp ProductOfferLinks): a product at an offer price
  * through a secret address, /offer/<token>, that the shop sends to the people
- * it chooses. The token IS the secret, so:
+ * it chooses. A link may have a second, short address too (/offer/eid-3kg,
+ * myapp OfferShortLinks); everything here takes either, and calls it the
+ * token. The token IS the secret, so:
  *
  *  - it is never put in a canonical, og:url or JSON-LD (Base `privateAddress`);
  *  - the order carries it as `offer_token`, and the `funnel_url` it reports is
- *    stripped of it (withoutOfferToken) — the API strips it again;
+ *    built without it (withoutOfferToken) — the API does so again;
  *  - the API prices the order from the link and refuses it (offer_ended /
  *    offer_phone_not_allowed / offer_cart_mixed) rather than ever placing it at
  *    the ordinary price. This page never falls back to the ordinary product.
  */
 import type { FunnelBlockConfig, FunnelProduct, ProductVariant, VariantAxisLabels } from './types';
+import { sizeOptions } from './variants.ts';
 
 /**
  * Every fixed line of the offer page, in Bangla (the owner's call). What the
@@ -31,10 +34,12 @@ export const OFFER_COPY = {
   endedTitle: 'অফারটি শেষ হয়েছে',
   endedBody: 'এই অফারটি এখন আর পাওয়া যাচ্ছে না।',
   endedHome: 'শপে যান',
+  /** Beside an option the shop also sells here at its ordinary price. */
+  normalPrice: 'এই দাম অফারের নয়',
 } as const;
 
-/** The API's own check on a token's shape (ProductOfferLinks::looksLikeToken):
- *  exactly 32 letters and digits. Anything else is not asked about. */
+/** The API's own check on a long token's shape (ProductOfferLinks::looksLikeToken):
+ *  exactly 32 letters and digits, capitals and small letters told apart. */
 export function isOfferToken(token: unknown): token is string {
   if (typeof token !== 'string' || token.length !== 32) return false;
   for (let i = 0; i < token.length; i++) {
@@ -47,11 +52,46 @@ export function isOfferToken(token: unknown): token is string {
   return true;
 }
 
-/** The page's address with the token taken out (`/offer/<token>` → `/offer`),
- *  for the order's `funnel_url`. No token = the address as it is. */
-export function withoutOfferToken(href: string, token?: string): string {
+/** A short ending's shape (OfferShortLinks::isEnding), in any case: 4 to 30
+ *  letters, digits and hyphens, a letter among them, no hyphen at either end. */
+const SHORT_CODE = /^(?=[0-9-]*[a-z])[a-z0-9][a-z0-9-]{2,28}[a-z0-9]$/i;
+
+/** What ends the sentence an address stands in: phones make it part of the link. */
+const CLOSING_MARKS = '.,)!?।';
+
+/**
+ * The token of an address, long or short, as the API is asked about it; '' =
+ * neither shape, nothing to ask about. A short one is written in small letters
+ * whatever was typed; one closing mark behind either is not part of it. A
+ * comma or a question mark an app wrote as %2C / %3F reaches the page so.
+ */
+export function offerToken(raw: unknown): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  const typed = raw.replace(/%(?:2C|3F)$/i, '?');
+  const code = CLOSING_MARKS.includes(typed[typed.length - 1]) ? typed.slice(0, -1) : typed;
+  if (SHORT_CODE.test(code)) return code.toLowerCase();
+  return isOfferToken(code) ? code : '';
+}
+
+/**
+ * The page's address without the token (`/offer/<token>?a=b` → `/offer?a=b`),
+ * for the order's `funnel_url`. Built anew, as the API does
+ * (ProductOfferLinks::withoutToken), never by cutting the token out: a short
+ * one may be a word of the host ("shop"), and stand in capitals in the
+ * address. Only a long one is also cut out of the query. An address that does
+ * not read is not reported. No token (a landing page) = the address as it is.
+ */
+export function withoutOfferToken(href: string, token?: string): string | undefined {
   if (!token) return href;
-  return href.split(token).join('').replace('/offer/?', '/offer?').replace(/\/offer\/$/, '/offer');
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined;
+  const query = isOfferToken(token) ? url.search.split(token).join('') : url.search;
+  return `${url.origin}${url.pathname === '/' ? '/' : '/offer'}${query === '?' ? '' : query}`;
 }
 
 export type OfferVariant = {
@@ -69,6 +109,8 @@ export type OfferVariant = {
   is_default: boolean;
   image_url: string | null;
   free_delivery?: 'all' | 'inside_city' | null;
+  /** Not on the offer, but the shop sells it here too, at this ordinary price. Absent = not sold here. */
+  sell_price?: number | null;
 };
 
 /** GET /storefronts/{slug}/offers/{token} → data (StorefrontOfferController). */
@@ -100,6 +142,8 @@ export type OfferData = {
    * absent from an older API = the simple page.
    */
   design?: { config: FunnelBlockConfig } | null;
+  /** The shop's own lines for the simple page (myapp OfferText). Plain text: written as text, never as HTML. */
+  page_text?: string | null;
   /** Set when the shop itself is looking (`?preview=`), also before the link starts or while it is off. */
   preview?: { state: 'live' | 'off' | 'scheduled' } | null;
 };
@@ -207,9 +251,32 @@ export function offerUrgency(config: FunnelBlockConfig['urgency'], endsAt: strin
   return config.stock_text ? { ...config, headline: config.stock_text, stock_text: '' } : null;
 }
 
-/** Whether the price shown is only the cheapest option's ("৳900 থেকে"). */
+/** Whether the price shown is only the cheapest option's ("৳900 থেকে"). An option sold here at its ordinary price is no part of the offer. */
 export function offerPriceIsFrom(product: FunnelProduct): boolean {
-  return product.variants.some((v) => v.price !== product.price);
+  return product.variants.some((v) => !v.normal_price && v.price !== product.price);
+}
+
+/** The shop's own text, or null when there is nothing to show (none, an older API). */
+export function offerPageText(offer: OfferData): string | null {
+  const text: unknown = offer.page_text;
+  return typeof text === 'string' && text.trim() !== '' ? text.trim() : null;
+}
+
+/**
+ * The words of an offer's one option ("Red · 3 KG"), said in place of a picker
+ * with a single button. Said, not dropped: a page design's own headline stands
+ * where the product's name would, and nothing else names the pack. A list of
+ * sizes is left out: the size choice follows it. "1,000 g" is no list, as
+ * the API reads it (OfferOptions::members). Null = nothing to say.
+ */
+export function offerOptionWords(variant: ProductVariant): string | null {
+  const sizes = sizeOptions(variant.size).length > 0 && !/\p{Nd},\p{Nd}/u.test(variant.size ?? '');
+  const words = [variant.color, sizes ? null : variant.size, variant.weight]
+    .map((word) => String(word ?? '').trim())
+    .filter((word) => word !== '');
+  if (words.length > 0) return words.join(' · ');
+  const label = sizes ? '' : variant.label.trim();
+  return label === '' || label === '—' ? null : label;
 }
 
 /** The page's `preview` value when it has the API's shape (until-design-signature), else null: not asked about. */
@@ -232,34 +299,43 @@ export function offerTimeLeft(endsAt: string | null, now: number): string | null
 /**
  * The offer as the order form's product: each pack at its offer price with
  * the ordinary price as the struck-through `compare_at_price`. Packs that are
- * not on the offer are left out (the API would refuse them); null when no
- * pack is left — the page then says the offer has ended.
+ * not on the offer are left out (the API would refuse them), unless the shop
+ * sells them here at their ordinary price (`sell_price`): those are marked
+ * `normal_price`, strike nothing through and are never the one picked first.
+ * Null when no pack is on the offer — the page then says it has ended.
  */
 export function offerAsFunnelProduct(offer: OfferData): FunnelProduct | null {
   const p = offer.product;
-  const variants: ProductVariant[] = p.variants
-    .filter((v) => v.on_offer && v.price !== null && v.price > 0)
-    .map((v) => ({
+  const variants: ProductVariant[] = p.variants.flatMap((v) => {
+    const onOffer = v.on_offer && v.price !== null && v.price > 0;
+    const price = onOffer ? v.price : v.on_offer ? null : v.sell_price;
+    if (typeof price !== 'number' || !(price > 0)) return [];
+    return [{
       index: v.index,
       label: v.label,
       color: v.color,
       size: v.size,
       weight: v.weight,
-      price: v.price,
-      compare_at_price: v.regular_price !== null && v.price !== null && v.regular_price > v.price ? v.regular_price : null,
+      price,
+      // Its own price when it is not on the offer: null would fall back to
+      // the offer's struck-through price in the picker (views/funnel.tsx).
+      compare_at_price: !onOffer ? price : v.regular_price !== null && v.regular_price > price ? v.regular_price : null,
       stock: v.stock,
       in_stock: v.in_stock,
       is_default: false,
       image_url: v.image_url,
       free_delivery: v.free_delivery ?? null,
-    }));
+      ...(onOffer ? {} : { normal_price: true as const }),
+    }];
+  });
+  const offered = variants.filter((v) => !v.normal_price);
 
-  if (p.variants.length > 0 && variants.length === 0) return null;
+  if (p.variants.length > 0 && offered.length === 0) return null;
   if (!(p.price > 0)) return null;
 
   // The shop's default pack only when it is on the offer; else the first.
   const def = p.variants.find((v) => v.is_default);
-  const pick = variants.find((v) => v.index === def?.index) ?? variants[0];
+  const pick = offered.find((v) => v.index === def?.index) ?? offered[0];
   if (pick) pick.is_default = true;
 
   return {

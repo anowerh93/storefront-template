@@ -11,7 +11,7 @@
  * src/lib/offer.ts offerDesign): those blocks are drawn at the offer's prices,
  * under a strip that always says when the offer ends and whether only listed
  * numbers can order. No design, or one this build cannot read = the simple
- * page below.
+ * page below, which alone carries the shop's own text (offer.page_text).
  *
  * Never the ordinary product: a link that is unknown, off, not started, ended,
  * used up, or no longer priced renders OfferEnded, nothing else.
@@ -21,7 +21,7 @@ import type { StorefrontMeta } from '../lib/types';
 import { formatBDT, discountPct } from '../lib/format';
 import { pixel } from '../lib/pixel';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
-import { OFFER_COPY, bnDigits, offerAsFunnelProduct, offerDesign, offerEndsLabel, offerPriceIsFrom, type OfferData } from '../lib/offer';
+import { OFFER_COPY, bnDigits, offerAsFunnelProduct, offerDesign, offerEndsLabel, offerPageText, offerPriceIsFrom, type OfferData } from '../lib/offer';
 import { FunnelBlocks, OrderForm } from './funnel';
 
 export function OfferPage({
@@ -56,6 +56,7 @@ export function OfferPage({
   const fromPrice = offerPriceIsFrom(product);
   const preview = !!offer.preview;
   const design = offerDesign(offer);
+  const text = offerPageText(offer);
 
   if (design) {
     return (
@@ -108,6 +109,9 @@ export function OfferPage({
             {pct ? ` · ${bnDigits(pct)}${OFFER_COPY.pctOff}` : ''}
           </span>
           <h1 className="mt-3 text-2xl font-bold text-slate-900 sm:text-3xl">{product.name}</h1>
+          {text && (
+            <p className="mt-2 whitespace-pre-line text-slate-700 [overflow-wrap:anywhere]" data-offer-text>{text}</p>
+          )}
           <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="text-3xl font-extrabold text-brand-600" data-offer-price>
               {formatBDT(product.price, { currency })}
