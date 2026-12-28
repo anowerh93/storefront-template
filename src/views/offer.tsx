@@ -21,6 +21,7 @@ import type { StorefrontMeta } from '../lib/types';
 import { formatBDT, discountPct } from '../lib/format';
 import { pixel } from '../lib/pixel';
 import { FUNNELS_ONLY } from '../lib/funnels-only';
+import { siteHref, type Website } from '../lib/landing-domain';
 import { OFFER_COPY, bnDigits, offerAsFunnelProduct, offerDesign, offerEndsLabel, offerPriceIsFrom, type OfferData } from '../lib/offer';
 import { FunnelBlocks, OrderForm } from './funnel';
 
@@ -30,6 +31,7 @@ export function OfferPage({
   meta,
   visitorCountry = null,
   serverNow,
+  website,
 }: {
   offer: OfferData | null;
   token: string;
@@ -37,6 +39,8 @@ export function OfferPage({
   visitorCountry?: string | null;
   /** The server's clock when the page was made (ms). */
   serverNow: number;
+  /** Set on a domain that opens landing pages only: where its website is. */
+  website?: Website | null;
 }) {
   const product = offer ? offerAsFunnelProduct(offer) : null;
 
@@ -47,7 +51,7 @@ export function OfferPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product?.id]);
 
-  if (!offer || !product || !meta) return <OfferEnded />;
+  if (!offer || !product || !meta) return <OfferEnded website={website} />;
 
   const currency = product.currency;
   const regular = product.compare_at_price;
@@ -168,13 +172,13 @@ function PreviewBar({ state }: { state: string }) {
   );
 }
 
-export function OfferEnded() {
+export function OfferEnded({ website }: { website?: Website | null }) {
   return (
     <main className="mx-auto max-w-md px-4 py-24 text-center">
       <h1 className="text-2xl font-bold text-slate-900">{OFFER_COPY.endedTitle}</h1>
       <p className="mt-2 text-slate-600">{OFFER_COPY.endedBody}</p>
       {!FUNNELS_ONLY && (
-        <a href="/" className="mt-6 inline-block rounded-xl bg-brand-600 px-6 py-3 font-semibold text-white">
+        <a href={siteHref(website, '/')} className="mt-6 inline-block rounded-xl bg-brand-600 px-6 py-3 font-semibold text-white">
           {OFFER_COPY.endedHome}
         </a>
       )}
