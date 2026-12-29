@@ -25,6 +25,7 @@ import { serverEventsOn, stepLines } from '../lib/server-events';
 import { FitImage } from '../components/ui/fit-image';
 import { MessengerCTA } from '../components/layout/messenger-cta';
 import { CertSlider } from '../components/ui/cert-slider';
+import { heldOrderStands } from '../lib/held-pay';
 import { cdnBlurThumb, cdnImage, cdnSrcSet, DETAIL_WIDTHS, DETAIL_SIZES } from '../lib/img';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
@@ -39,7 +40,6 @@ import {
   PaymentMethodPicker,
   advanceAmountFor,
   heldPauseFor,
-  heldPayForSend,
   isOnlineMethod,
   isPaymentRefusal,
   isTextEntry,
@@ -1444,11 +1444,11 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
       setPayConfirm(held);
       return;
     }
-    // The server is about to be asked: a request for another payment method
-    // makes it give the held link's order up, so the link goes first (see
-    // heldPayForSend; same contract as checkout.tsx).
+    // The server is about to be asked, and it gives the held link's unpaid
+    // order up for a new one, so the link goes first (see HeldPay; same
+    // contract as checkout.tsx).
     const heldBefore = heldPay.current;
-    heldPay.current = heldPayForSend(heldPay.current, payMethod);
+    heldPay.current = null;
     inflight.current = true;
     setSubmitting(true);
     setError(null);
@@ -1609,6 +1609,9 @@ export function OrderForm({ config, product, meta, btn, visitorCountry, offerTok
         onFlushed: () => { window.location.href = dest; },
       });
     } catch (e) {
+      // Refused before anything was placed: the unpaid order still stands,
+      // and with it a held pay link (same contract as checkout.tsx).
+      if (e instanceof ApiError && heldOrderStands(e.status, e.code)) heldPay.current = heldBefore;
       // The store no longer offers this payment method (or, for an advance,
       // owes none on this order) — same handling as checkout.tsx: re-read the
       // options from the browser, take the refused method out of the picker
